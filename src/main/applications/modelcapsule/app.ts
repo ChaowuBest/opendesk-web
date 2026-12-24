@@ -150,6 +150,7 @@ export class ModelCapsuleApplication extends BaseApplication {
 
     private readonly capsule: CapsuleServer;
     private readonly installing = new Set<string>();
+    private readonly upgrading = new Set<string>();
     private readonly uninstalling = new Set<string>();
     private serviceEnabled = true;
     /** 设置生效副作用的串行队列：避免连续操作时多条副作用链交错执行 */
@@ -449,6 +450,30 @@ export class ModelCapsuleApplication extends BaseApplication {
             return result;
         } finally {
             this.installing.delete(modelId);
+        }
+    }
+
+    /** 升级已安装模型（流式进度通过 installProgress 事件推送到渲染层） */
+    async upgradeModel(id: unknown): Promise<CapsuleInstallEvent> {
+        this.assertServiceEnabled();
+        const modelId = normalizeModelId(id);
+        if (this.upgrading.has(modelId)) {
+            throw new Error(t('error.upgrading'));
+        }
+        await this.capsule.ensureReady();
+        if (this.upgrading.has(modelId)) {
+            throw new Error(t('error.upgrading'));
+        }
+        this.upgrading.add(modelId);
+        try {
+            const result = await this.capsule.upgrade(modelId, (event) => {
+                this.sendEventToSubscribers('installProgress', event);
+            });
+            await this.syncProviderModelsFromServer();
+            this.sendEventToSubscribers('modelsChanged');
+            return result;
+        } finally {
+            this.upgrading.delete(modelId);
         }
     }
 

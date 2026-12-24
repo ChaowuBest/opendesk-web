@@ -317,6 +317,7 @@ export const zhCn: Record<string, string> = {
     'taskTransfer.error.invalidTask': '任务数据不完整或格式不受支持。',
     'taskTransfer.error.unsupportedVersion': '任务包版本较新，请升级 OpenDesk 后重试。',
     'taskTransfer.error.corruptArchive': 'ZIP 任务包已损坏或不完整，请重新导出或获取完整的文件。',
+    'taskTransfer.error.zstdUnsupported': '当前运行环境不支持 zstd 解压，请改用未压缩的 JSONL 会话文件。',
     'taskTransfer.error.taskExceedsRuntimeCapacity': '任务数据超出了当前运行环境可读取的容量。',
     'taskTransfer.error.writeFailed': '读写任务文件失败，请检查文件权限和磁盘空间。',
     'taskTransfer.error.importWriteFailed': '暂时无法保存导入的任务，请稍后重试。已保留你的选择。',
@@ -551,7 +552,8 @@ export const zhCn: Record<string, string> = {
     'renderer.blacklist.confidence.low': '低置信',
     'renderer.blacklist.confidence.contextual': '上下文关联',
     'renderer.blacklist.title': '检测到疑似恶意技能',
-    'renderer.blacklist.message': '本次会话中安全网关拦截了危险操作。经分析，以下技能疑似驱动了这些操作。请选择要加入黑名单的技能（加入后将无法再加载）：',
+    'renderer.blacklist.message':
+        '本次会话中安全网关拦截了危险操作。经分析，以下技能疑似驱动了这些操作。请选择要加入黑名单的技能（加入后将无法再加载）：',
     'renderer.blacklist.details': '查看 ${count} 条拦截详情',
     'renderer.blacklist.ignore': '忽略',
     'renderer.blacklist.add': '加入黑名单',

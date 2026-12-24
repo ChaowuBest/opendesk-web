@@ -5320,6 +5320,7 @@
     "taskTransfer.error.taskExceedsRuntimeCapacity": "Los datos de la tarea superan lo que este entorno de ejecución puede leer.",
     "taskTransfer.error.unsupportedVersion": "Este paquete de tareas usa un formato más reciente. Actualiza OpenDesk e inténtalo de nuevo.",
     "taskTransfer.error.writeFailed": "No se pudieron leer ni escribir los archivos de tarea. Revisa los permisos y el espacio disponible en disco.",
+    "taskTransfer.error.zstdUnsupported": "Este entorno de ejecución no puede descomprimir sesiones zstd. Usa los archivos de sesión JSONL sin comprimir.",
     "taskTransfer.excludes": "Excluye: archivos adjuntos externos, archivos del espacio de trabajo",
     "taskTransfer.export": "Exportar tareas",
     "taskTransfer.exportCount": "Exportar ${count} tareas",
@@ -6801,5 +6802,12 @@
     "modelcapsule.renderer.modelcapsule.detail.metaDefault": "Modelo predeterminado",
     "modelcapsule.renderer.modelcapsule.detail.yes": "Sí",
     "modelcapsule.renderer.modelcapsule.detail.no": "No",
-    "modelcapsule.error.installFailed": "No se pudo instalar el modelo"
+    "modelcapsule.error.installFailed": "No se pudo instalar el modelo",
+    "modelcapsule.error.upgrading": "Este modelo ya se está actualizando; espera por favor",
+    "modelcapsule.error.upgradeFailed": "No se pudo actualizar el modelo",
+    "modelcapsule.renderer.modelcapsule.upgrade": "Actualizar",
+    "modelcapsule.renderer.modelcapsule.upgrading": "Actualizando…",
+    "modelcapsule.renderer.modelcapsule.upgradeBadge": "Actualización disponible",
+    "modelcapsule.renderer.modelcapsule.upgradeBadgeTitle": "Instalado v${installed}, última versión v${latest}",
+    "modelcapsule.renderer.modelcapsule.detail.metaInstalledVersion": "Versión instalada"
 }

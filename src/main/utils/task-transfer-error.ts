@@ -20,6 +20,7 @@ export type TaskTransferErrorCode =
     | 'invalidTask'
     | 'unsupportedVersion'
     | 'corruptArchive'
+    | 'zstdUnsupported'
     | 'taskExceedsRuntimeCapacity'
     | 'writeFailed'
     | 'expired'

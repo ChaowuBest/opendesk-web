@@ -5314,6 +5314,7 @@
     "taskTransfer.error.taskExceedsRuntimeCapacity": "Data tugas melebihi kapasitas yang dapat dibaca oleh runtime ini.",
     "taskTransfer.error.unsupportedVersion": "Paket tugas ini memakai format yang lebih baru. Perbarui OpenDesk lalu coba lagi.",
     "taskTransfer.error.writeFailed": "Gagal membaca atau menulis berkas tugas. Periksa izin dan ruang disk yang tersedia.",
+    "taskTransfer.error.zstdUnsupported": "Runtime ini tidak dapat mendekompresi sesi zstd. Gunakan file sesi JSONL yang tidak terkompresi.",
     "taskTransfer.excludes": "Tidak termasuk: lampiran eksternal, berkas direktori kerja",
     "taskTransfer.export": "Ekspor tugas",
     "taskTransfer.exportCount": "Ekspor ${count} tugas",
@@ -6855,5 +6856,12 @@
     "modelcapsule.renderer.modelcapsule.detail.metaDefault": "Model default",
     "modelcapsule.renderer.modelcapsule.detail.yes": "Ya",
     "modelcapsule.renderer.modelcapsule.detail.no": "Tidak",
-    "modelcapsule.error.installFailed": "Gagal memasang model"
+    "modelcapsule.error.installFailed": "Gagal memasang model",
+    "modelcapsule.error.upgrading": "Model ini sedang diperbarui; harap tunggu",
+    "modelcapsule.error.upgradeFailed": "Gagal memperbarui model",
+    "modelcapsule.renderer.modelcapsule.upgrade": "Perbarui",
+    "modelcapsule.renderer.modelcapsule.upgrading": "Memperbarui…",
+    "modelcapsule.renderer.modelcapsule.upgradeBadge": "Pembaruan tersedia",
+    "modelcapsule.renderer.modelcapsule.upgradeBadgeTitle": "Terinstal v${installed}, versi terbaru v${latest}",
+    "modelcapsule.renderer.modelcapsule.detail.metaInstalledVersion": "Versi terpasang"
 }

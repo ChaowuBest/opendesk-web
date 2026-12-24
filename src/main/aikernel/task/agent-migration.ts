@@ -82,10 +82,8 @@ async function importSkill(
     const sourceStat = await fs.stat(sourcePath).catch(() => undefined);
     if (!sourceStat?.isDirectory()) throw new TaskTransferError('expired');
     const skillFile = path.join(sourcePath, 'SKILL.md');
-    const [{ Skill }, { skillRegistry }] = await Promise.all([
-        import('../skill.js'),
-        import('../../applications/skillmgr/utils/skill-registry.js')
-    ]);
+    const { Skill, getSkillImportTarget } = await import('../skill.js');
+    const skillImportTarget = getSkillImportTarget();
     const skill = Skill.parseMd(await fs.readFile(skillFile, 'utf8'));
     const skillName = skill.frontmatter.name.trim();
     if (
@@ -96,7 +94,7 @@ async function importSkill(
     )
         throw new TaskTransferError('invalidTask');
     const sourceHash = await hashSkillDirectory(sourcePath);
-    const destinationRoot = skillRegistry.getSkillsDirectory();
+    const destinationRoot = skillImportTarget.getSkillsDirectory();
     const destination = path.join(destinationRoot, skillName);
     const markerPath = path.join(destination, '.opendesk-source.json');
     const sourceCanonical = canonical(sourcePath);
@@ -135,7 +133,7 @@ async function importSkill(
         } else {
             await fs.rename(temporary, destination);
         }
-        skillRegistry.refresh();
+        skillImportTarget.refresh();
         return existed ? 'updatedSkills' : 'skills';
     } finally {
         await fs.rm(temporary, { recursive: true, force: true }).catch(() => {});

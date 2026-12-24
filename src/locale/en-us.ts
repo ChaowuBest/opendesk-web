@@ -324,6 +324,8 @@ export const enUs: Record<string, string> = {
     'taskTransfer.error.unsupportedVersion': 'This task bundle uses a newer format. Update OpenDesk and try again.',
     'taskTransfer.error.corruptArchive':
         'The ZIP task bundle is damaged or incomplete. Export it again or get a complete copy.',
+    'taskTransfer.error.zstdUnsupported':
+        'This runtime cannot decompress zstd sessions. Use the uncompressed JSONL session files instead.',
     'taskTransfer.error.taskExceedsRuntimeCapacity': 'The task data exceeds what this runtime can read.',
     'taskTransfer.error.writeFailed': 'Could not read or write task files. Check permissions and available disk space.',
     'taskTransfer.error.importWriteFailed':
@@ -564,7 +566,8 @@ export const enUs: Record<string, string> = {
     'renderer.blacklist.confidence.low': 'Low confidence',
     'renderer.blacklist.confidence.contextual': 'Contextual',
     'renderer.blacklist.title': 'Potentially malicious skills detected',
-    'renderer.blacklist.message': 'The security gateway blocked dangerous actions during this session. The skills below may have prompted those actions. Select the skills to blacklist. Blacklisted skills can no longer be loaded.',
+    'renderer.blacklist.message':
+        'The security gateway blocked dangerous actions during this session. The skills below may have prompted those actions. Select the skills to blacklist. Blacklisted skills can no longer be loaded.',
     'renderer.blacklist.details': 'View blocked action details (${count})',
     'renderer.blacklist.ignore': 'Ignore',
     'renderer.blacklist.add': 'Add to blacklist',
@@ -2562,7 +2565,8 @@ export const enUs: Record<string, string> = {
     'sp.providers.nameRequired': 'Please enter a provider name',
     'sp.providers.nameExists': 'Provider name already exists',
     'sp.providers.delete.title': 'Delete provider',
-    'sp.providers.delete.confirmWithOneModel': 'Provider "${name}" has ${count} associated model. Deleting the provider will also delete this model.',
+    'sp.providers.delete.confirmWithOneModel':
+        'Provider "${name}" has ${count} associated model. Deleting the provider will also delete this model.',
     'sp.providers.delete.confirmWithModels':
         'Provider "${name}" has ${count} associated models. Deleting the provider will also delete these models.',
     'sp.providers.delete.confirm': 'Are you sure you want to delete provider "${name}"?',

@@ -5314,6 +5314,7 @@
     "taskTransfer.error.taskExceedsRuntimeCapacity": "Görev verileri bu çalışma ortamının okuyabileceği kapasiteyi aşıyor.",
     "taskTransfer.error.unsupportedVersion": "Bu görev paketi daha yeni bir biçim kullanıyor. OpenDesk'i güncelleyip tekrar deneyin.",
     "taskTransfer.error.writeFailed": "Görev dosyaları okunamadı veya yazılamadı. Lütfen izinleri ve kullanılabilir disk alanını kontrol edin.",
+    "taskTransfer.error.zstdUnsupported": "Bu çalışma zamanı zstd oturumlarını açamaz. Sıkıştırılmamış JSONL oturum dosyalarını kullanın.",
     "taskTransfer.excludes": "Kapsam dışı: harici ekler, çalışma dizini dosyaları",
     "taskTransfer.export": "Görevleri dışa aktar",
     "taskTransfer.exportCount": "${count} görevi dışa aktar",
@@ -6855,5 +6856,12 @@
     "modelcapsule.renderer.modelcapsule.detail.metaDefault": "Varsayılan model",
     "modelcapsule.renderer.modelcapsule.detail.yes": "Evet",
     "modelcapsule.renderer.modelcapsule.detail.no": "Hayır",
-    "modelcapsule.error.installFailed": "Model yüklenemedi"
+    "modelcapsule.error.installFailed": "Model yüklenemedi",
+    "modelcapsule.error.upgrading": "Bu model zaten yükseltiliyor; lütfen bekleyin",
+    "modelcapsule.error.upgradeFailed": "Model yükseltilemedi",
+    "modelcapsule.renderer.modelcapsule.upgrade": "Yükselt",
+    "modelcapsule.renderer.modelcapsule.upgrading": "Yükseltiliyor…",
+    "modelcapsule.renderer.modelcapsule.upgradeBadge": "Güncelleme mevcut",
+    "modelcapsule.renderer.modelcapsule.upgradeBadgeTitle": "Kurulu v${installed}, en son sürüm v${latest}",
+    "modelcapsule.renderer.modelcapsule.detail.metaInstalledVersion": "Kurulu sürüm"
 }

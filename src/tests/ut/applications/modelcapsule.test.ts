@@ -70,6 +70,46 @@ describe('modelcapsule 模型合并', () => {
         expect(cards[2]).toMatchObject({ installed: true, name: 'Legacy', tags: ['对话'] });
     });
 
+    test('已安装模型对比仓库版本标记可升级', () => {
+        const cards = mergeModelCapsules(
+            [
+                { id: 'qwen3.5-0.8b', version: '0.3.6', type: 'chat' },
+                { id: 'bge-m3', version: '0.2.0', type: 'embedding' },
+                { id: 'new-model', version: '1.0.0', type: 'chat' }
+            ],
+            [
+                { id: 'qwen3.5-0.8b', version: '0.3.5', state: 'idle' },
+                { id: 'bge-m3', version: '0.2.0', state: 'idle' },
+                { id: 'legacy-model', version: '0.9.0', state: 'idle' }
+            ]
+        );
+        expect(cards[0]).toMatchObject({
+            version: '0.3.6',
+            installedVersion: '0.3.5',
+            installed: true,
+            hasUpgrade: true
+        });
+        expect(cards[1]).toMatchObject({ installedVersion: '0.2.0', hasUpgrade: false });
+        expect(cards[2]).toMatchObject({ installed: false, hasUpgrade: false });
+        expect(cards[2].installedVersion).toBeUndefined();
+        // 仅本机可见的已安装条目回退展示本地版本，且不提示升级
+        expect(cards[3]).toMatchObject({
+            id: 'legacy-model',
+            version: '0.9.0',
+            installedVersion: '0.9.0',
+            hasUpgrade: false
+        });
+    });
+
+    test('服务端未上报本地版本时不提示升级', () => {
+        const cards = mergeModelCapsules(
+            [{ id: 'qwen3.5-0.8b', version: '0.3.6', type: 'chat' }],
+            [{ id: 'qwen3.5-0.8b', state: 'idle' }]
+        );
+        expect(cards[0]).toMatchObject({ installed: true, hasUpgrade: false });
+        expect(cards[0].installedVersion).toBeUndefined();
+    });
+
     test('忽略缺少 id 与重复的条目', () => {
         const cards = mergeModelCapsules(
             [{ id: 'a' }, { id: 'a' }, { name: 'no-id' }],
@@ -164,6 +204,58 @@ describe('modelcapsule capsule 管理接口', () => {
         );
         const server = new CapsuleServer({ fetchImpl, port: 19999 });
         await expect(server.install('bge-m3')).rejects.toThrow('disk full');
+    });
+
+    test('upgrade 流式解析 NDJSON 进度并返回升级终态', async () => {
+        const events: Array<Record<string, unknown>> = [];
+        const fetchImpl = jest.fn<CapsuleFetch>(async () =>
+            makeNdjsonResponse([
+                JSON.stringify({ id: 'qwen3.5-0.8b', status: 'upgrading', phase: 'queued' }),
+                JSON.stringify({ id: 'qwen3.5-0.8b', status: 'upgrading', phase: 'tgz', bytes: 5, total: 10 }),
+                JSON.stringify({
+                    id: 'qwen3.5-0.8b',
+                    status: 'installed',
+                    version: '0.3.6',
+                    previous_version: '0.3.5'
+                })
+            ])
+        );
+        const server = new CapsuleServer({ fetchImpl, port: 19999 });
+        const result = await server.upgrade('qwen3.5-0.8b', (event) => events.push(event));
+        expect(fetchImpl).toHaveBeenCalledWith(
+            'http://127.0.0.1:19999/manage/upgrade?capsule-id=qwen3.5-0.8b&stream=1',
+            { method: 'POST', headers: { Authorization: `Bearer ${CAPSULE_API_KEY}` } }
+        );
+        expect(events).toHaveLength(3);
+        expect(events[1]).toMatchObject({ status: 'upgrading', phase: 'tgz', bytes: 5, total: 10 });
+        expect(result).toMatchObject({ status: 'installed', version: '0.3.6', previous_version: '0.3.5' });
+    });
+
+    test('upgrade 已是最新版本时直接返回已安装结果', async () => {
+        const fetchImpl = jest.fn<CapsuleFetch>(async () =>
+            makeJsonResponse({
+                id: 'qwen3.5-0.8b',
+                status: 'installed',
+                version: '0.3.6',
+                already_installed: true
+            })
+        );
+        const server = new CapsuleServer({ fetchImpl, port: 19999 });
+        await expect(server.upgrade('qwen3.5-0.8b')).resolves.toMatchObject({
+            status: 'installed',
+            already_installed: true
+        });
+    });
+
+    test('upgrade 终态 failed 时抛出服务端错误', async () => {
+        const fetchImpl = jest.fn<CapsuleFetch>(async () =>
+            makeNdjsonResponse([
+                JSON.stringify({ id: 'qwen3.5-0.8b', status: 'upgrading', phase: 'queued' }),
+                JSON.stringify({ id: 'qwen3.5-0.8b', status: 'failed', error: '校验失败' })
+            ])
+        );
+        const server = new CapsuleServer({ fetchImpl, port: 19999 });
+        await expect(server.upgrade('qwen3.5-0.8b')).rejects.toThrow('校验失败');
     });
 
     test('uninstall 在错误响应时透出服务端错误消息', async () => {
@@ -455,6 +547,19 @@ describe('modelcapsule 应用', () => {
                 });
                 return { id, status: 'installed' };
             }),
+            upgrade: jest.fn(async (id: string) => {
+                const catalogItem = (installedState.catalog ?? []).find((item) => item.id === id);
+                const existing = installedState.installed.find((item) => item.id === id);
+                const previousVersion = typeof existing?.version === 'string' ? existing.version : undefined;
+                const latestVersion = typeof catalogItem?.version === 'string' ? catalogItem.version : undefined;
+                if (existing && latestVersion) existing.version = latestVersion;
+                return {
+                    id,
+                    status: 'installed',
+                    version: latestVersion ?? previousVersion,
+                    previous_version: previousVersion
+                };
+            }),
             uninstall: jest.fn(async (id: string) => {
                 installedState.installed = installedState.installed.filter((item) => item.id !== id);
                 return { id, status: 'uninstalled' };
@@ -708,6 +813,23 @@ describe('modelcapsule 应用', () => {
                 .getData()
                 .models.some((model) => model.provider_name === MODELCAPSULE_PROVIDER_ID)
         ).toBe(false);
+    });
+
+    test('upgradeModel 调用服务端升级并刷新已安装版本', async () => {
+        app = new ModelCapsuleApplication();
+        const fake = setFakeCapsule({
+            installed: [{ id: 'qwen3.5-0.8b', type: 'chat', state: 'idle', version: '0.3.5' }],
+            catalog: [{ id: 'qwen3.5-0.8b', type: 'chat', version: '0.3.6' }]
+        });
+        const result = await app.upgradeModel('qwen3.5-0.8b');
+        expect(fake.upgrade).toHaveBeenCalledWith('qwen3.5-0.8b', expect.any(Function));
+        expect(result).toMatchObject({ status: 'installed', version: '0.3.6', previous_version: '0.3.5' });
+        const models = (await app.listModels()).models;
+        expect(models.find((model) => model.id === 'qwen3.5-0.8b')).toMatchObject({
+            installed: true,
+            installedVersion: '0.3.6',
+            hasUpgrade: false
+        });
     });
 
     test('安装与卸载后同步模型供应商列表', async () => {

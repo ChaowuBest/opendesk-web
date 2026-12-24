@@ -5362,6 +5362,7 @@
     "taskTransfer.error.taskExceedsRuntimeCapacity": "작업 데이터가 이 런타임이 읽을 수 있는 한도를 초과합니다.",
     "taskTransfer.error.unsupportedVersion": "이 작업 번들은 더 새로운 형식을 사용합니다. OpenDesk를 업데이트한 후 다시 시도하세요.",
     "taskTransfer.error.writeFailed": "작업 파일을 읽거나 쓸 수 없습니다. 권한과 사용 가능한 디스크 공간을 확인하세요.",
+    "taskTransfer.error.zstdUnsupported": "이 런타임은 zstd 세션 압축 해제를 지원하지 않습니다. 압축되지 않은 JSONL 세션 파일을 사용하세요.",
     "taskTransfer.excludes": "제외: 외부 첨부 파일, 워크스페이스 파일",
     "taskTransfer.export": "작업 내보내기",
     "taskTransfer.exportCount": "작업 ${count}개 내보내기",
@@ -6855,5 +6856,12 @@
     "modelcapsule.renderer.modelcapsule.detail.metaDefault": "기본 모델",
     "modelcapsule.renderer.modelcapsule.detail.yes": "예",
     "modelcapsule.renderer.modelcapsule.detail.no": "아니요",
-    "modelcapsule.error.installFailed": "모델을 설치하지 못했습니다"
+    "modelcapsule.error.installFailed": "모델을 설치하지 못했습니다",
+    "modelcapsule.error.upgrading": "이 모델은 이미 업그레이드 중입니다. 잠시 기다려 주세요",
+    "modelcapsule.error.upgradeFailed": "모델 업그레이드에 실패했습니다",
+    "modelcapsule.renderer.modelcapsule.upgrade": "업그레이드",
+    "modelcapsule.renderer.modelcapsule.upgrading": "업그레이드 중…",
+    "modelcapsule.renderer.modelcapsule.upgradeBadge": "업데이트 가능",
+    "modelcapsule.renderer.modelcapsule.upgradeBadgeTitle": "설치됨 v${installed}, 최신 버전 v${latest}",
+    "modelcapsule.renderer.modelcapsule.detail.metaInstalledVersion": "설치된 버전"
 }

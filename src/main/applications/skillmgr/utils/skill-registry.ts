@@ -22,6 +22,7 @@ import { spawn } from 'child_process';
 import { getOpendeskDirectory, Setting } from '../../../utils/setting.js';
 import { toErrorMessage } from '../../../../common/utils/error.js';
 import { BaseTool, BaseToolset } from '../../../aikernel/tool.js';
+import { registerSkillImportTarget } from '../../../aikernel/skill.js';
 import { parseAndValidateSkillMd, synthesizeSkillMdFromMetadata } from '../skill-schema.js';
 import {
     isSkillEntryFilename,
@@ -906,6 +907,12 @@ export class SkillRegistry {
 
 /** 单例实例 */
 export const skillRegistry = SkillRegistry.getInstance();
+
+// 向 aikernel 侧注入用户技能目录与刷新能力（如 Codex 技能导入），避免 aikernel 反向依赖 applications 层
+registerSkillImportTarget({
+    getSkillsDirectory: () => skillRegistry.getSkillsDirectory(),
+    refresh: () => skillRegistry.refresh()
+});
 
 /** _loadSkillFromDir 的返回类型 */
 export interface LoadSkillSuccess {
