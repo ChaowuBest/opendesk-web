@@ -7,6 +7,7 @@ import { TaskManagerState, TaskState } from '../../../main/aikernel/states/tasks
 import { deserializeTaskFromIndex } from '../../../main/aikernel/task/serializer.js';
 import { createTaskInfoToolset } from '../../../main/aikernel/task/tools.js';
 import { setCustomOpendeskDirectory } from '../../../main/utils/setting.js';
+import { t } from '../../../locale/index.js';
 
 let dir: string;
 let manager: TaskManagerState;
@@ -101,7 +102,7 @@ test('bounds nested tool arguments and the combined list', async () => {
     expect(result.length).toBeLessThanOrEqual(32000);
     expect(result).toContain('task-0');
     expect(result).not.toContain('task-99');
-    expect(result).toContain('结果已截断');
+    expect(result).toContain(t('tools.listRecentTasks.truncated'));
 });
 
 test('truncated summaries never split a surrogate pair', async () => {
