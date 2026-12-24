@@ -105,7 +105,7 @@ test('重启后恢复首轮摘要，同轮引导和附件不影响恢复，静�
     steer.metadata = { origin: { source: 'user', reason: 'steer' } };
     successful.chat_context.messages.push(new UserMessage('scheduled'), steer);
     await successful.attachFiles([join(directory, 'report.csv')]);
-    const answer = new AssistantMessage().appendText('Reply\n{"opendesk_run_summary":"Recovered","changed":false}');
+    const answer = new AssistantMessage().appendText('Reply\n{"summary":"Recovered"}');
     successful.chat_context.appendMessage(answer);
     task('broken').finished_at = undefined;
     await seed(
@@ -122,7 +122,6 @@ test('重启后恢复首轮摘要，同轮引导和附件不影响恢复，静�
     expect(gone.taskId).toBe('gone');
     expect(b.summary).toBe('Recovered');
     expect(b).not.toHaveProperty('changed');
-    expect(extractRunResult('{"opendesk_run_summary":"unchanged","changed":"false"}')).toEqual({});
     await app.deleteScheduledRuns([gone, broken]);
     const result = await app.getScheduledDefinitions();
     expect(result.runs.map((r) => r.id)).toEqual(['b', 'a']);
@@ -280,8 +279,8 @@ test('迁移落盘失败时不发布版本，重试保留原记录', async () =>
 test.each([
     ['无长期记忆更新', t('run.memoryUnchanged')],
     ['无长期记忆更新。', t('run.memoryUnchanged')],
-    ['{"summary":"已更新","changed":true}', '已更新'],
-    ['{"summary":"无需调整","changed":false}', '无需调整'],
+    ['{"summary":"已更新"}', '已更新'],
+    ['{"summary":"无需调整","changed":false}', '{"summary":"无需调整","changed":false}'],
     [String.raw`{"summary":"a  b\nc\t😀😀😀"}`, 'a b c 😀😀😀']
 ])('记忆完成后登记摘要，保护收藏和未登记的旧记录 %s', async (text, summary) => {
     const a = task('a', true);
@@ -332,14 +331,63 @@ test('已删计划、缺失会话和后来到达的结果保留独立未读', as
 });
 
 test('空白摘要或工具前的文本不能让本期静默', async () => {
-    expect(extractRunResult('Report\n{"opendesk_run_summary":"  ","changed":false}')).toEqual({});
-    const answer = new AssistantMessage().appendText('{"opendesk_run_summary":"temporary","changed":false}');
+    expect(extractRunResult('Report\n{"summary":"  "}')).toStrictEqual({ summary: '' });
+    const answer = new AssistantMessage().appendText('{"summary":"temporary"}');
     const tools = new ToolCallMessagePart();
     tools.push(new ToolCall(0, 'file', 'read', '{}'));
     answer.appendToolCallPart(tools);
     task('pending').chat_context.appendMessage(answer);
     await seed({ id: 'r', taskId: 'pending', status: 'running' });
     expect((await app.getScheduledDefinitions()).runs[0].summary).not.toBe('temporary');
+});
+
+test.each([
+    ['连续内嵌图片', ('![图](data:image/png;base64,' + 'Y'.repeat(2000) + ')').repeat(3) + '**正文**', '正文'],
+    ['带空格的图片地址', '![图]( data:image/png;base64,' + 'Y'.repeat(2000) + ' ) **正文**', '正文'],
+    ['内嵌 HTML 图片', '<img src="data:image/png;base64,' + 'Y'.repeat(2000) + '"> **正文**', '正文'],
+    ['连续注释', ('<!--' + '隐'.repeat(60) + '-->').repeat(16) + '**正文**', '正文'],
+    ['长链接', '[报告](https://example.org/(v1)/' + 'x'.repeat(2000) + ') **完成**', '报告 完成'],
+    ['代码中的标记', '`<!--示例-->` 和 [1](注 2)', '<!--示例--> 和 [1](注 2)']
+])('摘要预览只取可见正文：%s', async (_, text, summary) => {
+    task('a').chat_context.appendMessage(new AssistantMessage().appendText(text));
+    await seed({ id: 'r', taskId: 'a', status: 'running' });
+    expect((await app.getScheduledOutcomes()).runs[0].summary).toBe(summary);
+});
+
+test.each(['新执行', '历史补齐'])('%s按顺序提取首轮多段正文，链接地址不占摘要字数', async (source) => {
+    const chat = task('a');
+    const tools = new ToolCallMessagePart();
+    tools.push(new ToolCall(0, 'file', 'read', '{}'));
+    const answer = new AssistantMessage().appendText('过程说明').appendToolCallPart(tools);
+    const links = ('[资料](https://example.org/' + 'a'.repeat(60) + ') ').repeat(12);
+    answer.appendText('第一段').appendReasoningContent('推理');
+    answer.appendText(links + '文'.repeat(320));
+    chat.chat_context.messages.push(new UserMessage('执行'), answer);
+    if (source === '历史补齐') {
+        chat.chat_context.messages.push(new UserMessage('追问'), new AssistantMessage().appendText('后续回答'));
+        await seed({ id: 'r', taskId: 'a' });
+        await app['fillSummaries']([{ task: chat, run: (await readRuns())[0] }]);
+    } else {
+        jest.spyOn(manager, 'dispatchPromptToAgent').mockImplementation(async (_agent, _mode, _prompt, options) => {
+            await options?.beforePublish?.(chat);
+            return chat;
+        });
+        jest.spyOn(chat, 'getTurnGeneration').mockReturnValue(1);
+        await app.triggerTodoTask('daily', '摘要', '执行', {}, null, { type: 'path', path: directory });
+        const finish = jest.spyOn(AutomationRuns.prototype, 'finish');
+        chat.extensions.onTurnSettled();
+        await finish.mock.results[0].value;
+    }
+    expect((await readRuns())[0].summary).toBe('第一段 ' + '资料 '.repeat(12) + '文'.repeat(160));
+});
+
+test('摘要预览不对带链接的长文做全文替换', async () => {
+    const text = '[报告](https://example.org) ' + '字'.repeat(330) + '\n' + 'x'.repeat(18000);
+    task('a').chat_context.appendMessage(new AssistantMessage().appendText(text));
+    await seed({ id: 'r', taskId: 'a', status: 'running' });
+    const replace = jest.spyOn(String.prototype, 'replace');
+    expect((await app.getScheduledOutcomes()).runs[0].summary).toBe('报告 ' + '字'.repeat(197));
+    expect(replace.mock.contexts.includes(text)).toBe(false);
 });
 
 test('并发恢复只写一次历史，非默认 Agent 的懒加载任务不触发保存', async () => {
@@ -361,7 +409,7 @@ test('并发恢复只写一次历史，非默认 Agent 的懒加载任务不触�
 
 test('另一进程没有新任务索引时不能将已成功的执行永久记成中断', async () => {
     const chat = task('report');
-    chat.chat_context.messages.push(new AssistantMessage().appendText('Done\n{"opendesk_run_summary":"Report"}'));
+    chat.chat_context.messages.push(new AssistantMessage().appendText('Done\n{"summary":"Report"}'));
     chat.persistLater();
     await manager.flushAllPendingSaves();
     await seed({ id: 'r', taskId: chat.task_id, status: 'running' });
@@ -388,15 +436,19 @@ test('旧记忆只在实际提交追问后登记原期，回退不改变执行�
 });
 
 test('首次执行只隐藏最后一行合法的摘要协议，不修改其他 JSON 或空正文', () => {
-    const result = 'Report\n{"opendesk_run_summary":"saved","changed":true}';
+    const result = 'Report\n{"summary":"saved"}';
     const data = '{"summary":"库存7件","changed":false}';
+    expect(extractRunResult(result)).toStrictEqual({ summary: 'saved' });
+    expect(extractRunResult(data)).toEqual({});
     expect(automationAnswerBody(result)).toBe('Report');
-    expect(automationAnswerBody('{"opendesk_run_summary":"saved"}')).toBe('saved');
+    expect(automationAnswerBody('{"summary":"saved"}')).toBe('saved');
     for (const text of [
         data,
         'A\n' + data,
-        '{"opendesk_run_summary":3}',
-        'A\n{"opendesk_run_summary":"x","total":5}',
+        'A\n{"opendesk_run_summary":"旧值"}',
+        'A\n{"summary":"x","changed":true}',
+        '{"summary":3}',
+        'A\n{"summary":"x","total":5}',
         result + '\nend'
     ]) {
         expect(automationAnswerBody(text)).toBe(text);

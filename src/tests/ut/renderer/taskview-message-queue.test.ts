@@ -1,6 +1,7 @@
 import { conversationOptions } from '../../../main/applications/todomgr/renderer/conversation.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
+import { initializeSidebarLayout, isSidebarCollapsed } from '../../../renderer/sidebarLayout.js';
 
 /**
  * 组件内部会为流式渲染、目标刷新防抖、面板动画等调度真实定时器；linkedom
@@ -1761,7 +1762,7 @@ describe('task-view message queue', () => {
 
         expect(artifacts.style.width).toBe('70%');
         expect(artifacts.style.transition).toContain('width');
-        expect(collapseRequests).toEqual([{ collapsed: true, persist: false }]);
+        expect(collapseRequests).toMatchObject([{ collapsed: true, persist: false }]);
 
         taskView.dispatchEvent(
             new CustomEvent('workspace-focus-layout-change', { detail: { active: false, fullscreen: false } })
@@ -1813,41 +1814,31 @@ describe('task-view message queue', () => {
         taskView.task_id = 'task-fullscreen';
         taskView.render();
         const artifacts = taskView.querySelector('task-artifacts')!;
-        const splitter = document.createElement('splitter-widget');
-        document.body.append(splitter);
-        const collapseRequests: Array<{ collapsed: boolean; persist: boolean }> = [];
-        const onCollapseRequest = (event: Event) => {
-            const detail = (event as CustomEvent<{ collapsed: boolean; persist: boolean }>).detail;
-            collapseRequests.push(detail);
-            splitter.toggleAttribute('collapsed', detail.collapsed);
-        };
-        document.addEventListener('sidebar-collapse-request', onCollapseRequest);
+        const root = document.createElement('div');
+        root.id = 'app-root';
+        root.innerHTML = '<splitter-widget></splitter-widget><div id="main-sidebar"></div>';
+        document.body.append(root);
+        const sidebar = initializeSidebarLayout()!;
+        const fullscreen = (detail: boolean) =>
+            artifacts.dispatchEvent(new CustomEvent('panel-fullscreen-change', { detail, bubbles: true }));
 
         try {
             taskView.dispatchEvent(
                 new CustomEvent('workspace-focus-layout-change', { detail: { active: true, fullscreen: true } })
             );
-            splitter.toggleAttribute('collapsed', wasCollapsed);
-            collapseRequests.length = 0;
+            if (!wasCollapsed) sidebar.setCollapsed(false);
+            fullscreen(true);
+            expect(isSidebarCollapsed()).toBe(true);
+            fullscreen(false);
+            expect(isSidebarCollapsed()).toBe(wasCollapsed);
 
-            artifacts.dispatchEvent(new CustomEvent('panel-fullscreen-change', { detail: true, bubbles: true }));
-
-            expect(splitter.hasAttribute('collapsed')).toBe(true);
-
-            artifacts.dispatchEvent(new CustomEvent('panel-fullscreen-change', { detail: false, bubbles: true }));
-
-            expect(splitter.hasAttribute('collapsed')).toBe(wasCollapsed);
-            expect(collapseRequests).toEqual(
-                wasCollapsed
-                    ? []
-                    : [
-                          { collapsed: true, persist: false },
-                          { collapsed: false, persist: false }
-                      ]
-            );
+            fullscreen(true);
+            sidebar.setCollapsed(false);
+            fullscreen(false);
+            expect(isSidebarCollapsed()).toBe(false);
         } finally {
-            document.removeEventListener('sidebar-collapse-request', onCollapseRequest);
-            splitter.remove();
+            sidebar.destroy();
+            root.remove();
         }
     });
 

@@ -30,12 +30,3 @@ test('追问占位符沿用主对话的排版和颜色', () => {
         rule.walkDecls((decl) => expect(decl.prop).not.toMatch(/^(font.*|color|line-height)$/));
     });
 });
-
-test('运行中的追问沿用普通对话的输入区内边距和工具栏布局', () => {
-    expect(CENTER_CSS).toMatch(/\.automation-conversation #agent-input-textarea:focus\s*{\s*outline: none/);
-    css.walkRules(/#agent-input-container|\.agent-input-toolbar$/, (rule) => {
-        rule.walkDecls(/^(padding|grid-template-columns)$/, () => {
-            expect(rule.parent).toMatchObject({ name: 'scope', params: expect.stringContaining(':not([streaming])') });
-        });
-    });
-});

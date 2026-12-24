@@ -13,7 +13,6 @@ const paths: Record<string, string> = {
     back: '<path d="M20 12H4m7-7-7 7 7 7"/>',
     sparkle:
         '<g fill="currentColor" stroke="none">        <path d="M10 2c.8 5.1 2.5 7.5 7 9-4.5 1.6-6.2 4-7 9-.9-5-2.6-7.4-7-9 4.4-1.5 6.1-3.9 7-9Z"/><path opacity=".65" d="M18.5 2q.6 3 3.5 4-2.9 1-3.5 4-.6-3-3.5-4 2.9-1 3.5-4ZM5 15q.5 2.6 3 3.5Q5.5 19.4 5 22q-.5-2.6-3-3.5Q4.5 17.6 5 15Z"/></g>',
-    add: '<path fill="currentColor" stroke="none" d="M10.6 4a1.4 1.4 0 0 1 2.8 0v4.3a2.3 2.3 0 0 0 2.3 2.3H20a1.4 1.4 0 0 1 0 2.8h-4.3a2.3 2.3 0 0 0-2.3 2.3V20a1.4 1.4 0 0 1-2.8 0v-4.3a2.3 2.3 0 0 0-2.3-2.3H4a1.4 1.4 0 0 1 0-2.8h4.3a2.3 2.3 0 0 0 2.3-2.3Z"/>',
     sort: '<path d="M4 5h11M4 11h7M4 17h3M17 9v11m-4-4 4 4 4-4"/>',
     'plan-clock': '<circle cx="12" cy="12" r="9"/><path class="dial" d="M12 7v5l4 2"/>',
     'prompt-lines': '<path d="M4 4.5h12M4 14.5h10M4 19.5h14"/><path class="dial" d="M4 9.5h16"/>',

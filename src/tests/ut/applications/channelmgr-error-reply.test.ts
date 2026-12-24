@@ -12,10 +12,11 @@ import { t } from '../../../main/applications/channelmgr/locale/index.js';
 import { extractChannelReply } from '../../../main/applications/channelmgr/app.js';
 
 describe('automation result delivery', () => {
-    const summary = '{"opendesk_run_summary":"brief","changed":true}';
+    const summary = '{"summary":"brief"}';
     const data = '{"summary":"库存7件","changed":false}';
     test.each([
         [[data], data],
+        [['report\n{"opendesk_run_summary":"old"}'], 'report\n{"opendesk_run_summary":"old"}'],
         [['report\n' + data], 'report\n' + data],
         [['answer\n' + summary], 'answer'],
         [['answer', summary], 'answer'],

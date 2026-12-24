@@ -140,7 +140,7 @@ describe('automation task cascading model picker', () => {
         await widget._loadChatModels();
         renderPicker(widget);
         open(widget);
-        preview(widget, '', 'click');
+        preview(widget, 'catalog-model', 'click');
 
         expect(effortValues(widget)).toEqual(['', 'low']);
         expect(element(widget, '#tm-edit-model-summary .agent-icon-tile.model-vision')).not.toBeNull();
@@ -171,9 +171,9 @@ describe('automation task cascading model picker', () => {
         renderPicker(widget);
         open(widget);
 
-        expect(visibleModelAliases(widget)).toEqual(['']);
+        expect(visibleModelAliases(widget)).toEqual([]);
         expect(element(widget, '#tm-edit-model-summary .tm-model-trigger-name').textContent).toBe('全局默认模型');
-        expect(widget._getModelDetail('')).toBe('当前未配置默认模型');
+        expect(element(widget, '#tm-edit-model-hint').textContent).toBe('当前未配置默认模型');
         expect(widget.querySelector('#tm-edit-model-summary .model-vision')).toBeNull();
         expect(callMainWorld).toHaveBeenCalledTimes(1);
         expect(loadSettingObject).not.toHaveBeenCalled();
@@ -188,11 +188,11 @@ describe('automation task cascading model picker', () => {
         search.value = 'GPT-FAST';
         search.dispatchEvent(new Event('input', { bubbles: true }));
 
-        expect(visibleModelAliases(widget).filter(Boolean)).toEqual(['fast-model']);
+        expect(visibleModelAliases(widget)).toEqual(['fast-model']);
 
         search.value = '';
         search.dispatchEvent(new Event('input', { bubbles: true }));
-        expect(visibleModelAliases(widget)).toEqual(['', 'deepseek', 'fast-model', 'all-efforts']);
+        expect(visibleModelAliases(widget)).toEqual(['deepseek', 'fast-model', 'all-efforts']);
     });
 
     test('choosing an effort commits the previewed model and effort together and closes the menu', () => {
@@ -212,17 +212,17 @@ describe('automation task cascading model picker', () => {
     });
 
     test('global default keeps an empty model alias and filters against the current default model', () => {
-        const widget = widgetFor();
+        const widget = widgetFor('', '');
         open(widget);
-        expect(element(widget, '[data-model-alias=""] .ctx-label').textContent).toBe('全局默认模型');
-        preview(widget, '');
+        expect(element(widget, '[data-model-alias][aria-current="true"] .ctx-label').textContent).toBe('fast-model');
+        preview(widget, 'fast-model');
         expect(effortValues(widget)).toEqual(['', 'none', 'low']);
-        element(widget, '#tm-edit-model-effort-list [data-effort-value=""]').click();
+        element(widget, '#tm-edit-model-trigger').click();
 
         const picker = element(widget, '#tm-edit-model-picker');
         expect(picker.dataset.selectedModel).toBe('');
         expect(picker.dataset.selectedEffort).toBe('');
-        expect(element(widget, '#tm-edit-model-summary .tm-model-trigger-name').textContent).toBe('全局默认模型');
+        expect(element(widget, '#tm-edit-model-summary .tm-model-trigger-name').textContent).toBe('fast-model');
         expect(element(widget, '#tm-edit-model-panel').hidden).toBe(true);
     });
 });

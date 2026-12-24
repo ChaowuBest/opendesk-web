@@ -657,7 +657,7 @@ class SideBar extends HTMLElement {
             themedVariant ||
             this._appearance?.appLogoUrl ||
             (isDark ? './images/icon_round_dark.png' : './images/icon_round.png');
-        for (const icon of document.querySelectorAll('#sidebar-icon, #sidebar-icon-collapsed, #automation-logo')) {
+        for (const icon of document.querySelectorAll('#sidebar-icon, #sidebar-icon-collapsed')) {
             icon.hidden = hideLogo;
             if (hideLogo) icon.removeAttribute('src');
             else icon.src = logoSrc;
@@ -1651,10 +1651,6 @@ class SideBar extends HTMLElement {
     }
 
     _renderAutomationCount() {
-        const menu = document.getElementById('automation-menu');
-        menu?.setAttribute('aria-label', this._t('renderer.sidebar.expand'));
-        const brand = document.getElementById('automation-brand');
-        if (brand) brand.textContent = this._appTitle();
         const count = this._unreadRuns?.length || 0;
         const pending = Boolean(this._pendingAutomationTask());
         const unread = count ? this._t('renderer.sidebar.groupUnreadCount', { count }) : '';
@@ -1666,7 +1662,6 @@ class SideBar extends HTMLElement {
         }
         for (const el of document.querySelectorAll('.sb-automation-count')) {
             const button = el.parentElement;
-            if (button.id === 'automation-status') button.disabled = !pending;
             button.setAttribute('aria-label', this._t('renderer.sidebar.automations') + label);
             el.classList.toggle('pending', pending);
             el.textContent = button.classList.contains('sb-collapsed-btn') ? (pending ? '!' : count || '') : label;

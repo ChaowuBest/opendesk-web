@@ -2815,6 +2815,7 @@ export const enUs: Record<string, string> = {
     'renderer.automation.marked': 'Marked ${count} runs as read',
     'renderer.automation.readError': 'Could not update read status',
     'renderer.automation.enter': 'Message · Enter to send · Shift + Enter for a new line',
+    'renderer.automation.createDraft': 'Summarize my daily agenda at 9 AM',
     'renderer.automation.ctrlEnter': 'Message · Ctrl + Enter to send · Shift + Enter for a new line',
     'renderer.sidebar.automations': 'Automations',
     'renderer.sidebar.more': 'More',

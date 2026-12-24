@@ -2159,20 +2159,16 @@ html[data-theme='dark'] .tm-toolbar {
 
 html[data-theme='dark'] todomgr-entry-widget .tm-toolbar-title,
 html[data-theme='dark'] todomgr-entry-widget .tm-section-title,
-html[data-theme='dark'] todomgr-entry-widget .tm-tpl-title,
 html[data-theme='dark'] todomgr-entry-widget .tm-todo-card-title,
 html[data-theme='dark'] .tm-toolbar-title,
 html[data-theme='dark'] .tm-section-title,
-html[data-theme='dark'] .tm-tpl-title,
 html[data-theme='dark'] .tm-todo-card-title {
     color: var(--od-text) !important;
 }
 
 html[data-theme='dark'] todomgr-entry-widget .tm-toolbar-subtitle,
-html[data-theme='dark'] todomgr-entry-widget .tm-tpl-desc,
 html[data-theme='dark'] todomgr-entry-widget .tm-todo-card-desc,
 html[data-theme='dark'] .tm-toolbar-subtitle,
-html[data-theme='dark'] .tm-tpl-desc,
 html[data-theme='dark'] .tm-todo-card-desc {
     color: var(--od-text-muted) !important;
 }
@@ -2182,17 +2178,13 @@ html[data-theme='dark'] .tm-left {
     background: var(--od-bg) !important;
 }
 
-html[data-theme='dark'] todomgr-entry-widget .tm-tpl-card,
 html[data-theme='dark'] todomgr-entry-widget .tm-todo-card,
-html[data-theme='dark'] .tm-tpl-card,
 html[data-theme='dark'] .tm-todo-card {
     background: var(--od-bg-elevated) !important;
     border-color: var(--od-border-strong) !important;
 }
 
-html[data-theme='dark'] todomgr-entry-widget .tm-tpl-card:hover,
 html[data-theme='dark'] todomgr-entry-widget .tm-todo-card:hover,
-html[data-theme='dark'] .tm-tpl-card:hover,
 html[data-theme='dark'] .tm-todo-card:hover {
     background: var(--od-bg-muted) !important;
 }

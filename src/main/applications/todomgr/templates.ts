@@ -15,14 +15,14 @@
  * renderer 通过翻译器按模板 id 取词。
  */
 
+export const TEMPLATE_CATEGORIES = ['work', 'study', 'life', 'news', 'fun', 'creative'] as const;
+
 export interface TodoTemplate {
     id: string;
-    icon: string;
+    category: (typeof TEMPLATE_CATEGORIES)[number];
     triggerType: 'scheduled' | 'cron' | 'event';
-    defaultPriority: 'low' | 'medium' | 'high';
-    defaultCategory?: string;
-    /** cron 类型的默认 cron 表达式 (UTC) */
-    defaultCronExpression?: string;
+    /** 无法用单个固定时间表示的周期规则 */
+    cronExpression?: string;
     /** cron builder 的默认模式 */
     defaultCronMode?: string;
     /** cron builder 的默认本地时间（小时） */
@@ -39,62 +39,51 @@ export interface TodoTemplate {
 
 const daily = {
     triggerType: 'cron',
-    defaultPriority: 'medium',
     defaultCronMode: 'daily',
     defaultLocalHour: 9
 } as const;
 
 export const TODO_TEMPLATES: TodoTemplate[] = [
-    // ========== 定时任务 (scheduled) ==========
     {
         id: 'tpl-interview-prep',
-        icon: 'fa-user-tie',
-        triggerType: 'scheduled',
-        defaultPriority: 'high',
-        defaultCategory: '学习'
+        triggerType: 'cron',
+        cronExpression: '0 */2 * * 1-5',
+        category: 'study'
     },
+
+    // ========== 定时任务 (scheduled) ==========
     {
         id: 'tpl-meeting-prep',
-        icon: 'fa-handshake',
         triggerType: 'scheduled',
-        defaultPriority: 'medium',
-        defaultCategory: '工作'
+        category: 'work'
     },
     {
         id: 'tpl-health-checkup',
-        icon: 'fa-stethoscope',
         triggerType: 'scheduled',
-        defaultPriority: 'medium',
-        defaultCategory: '生活'
+        category: 'life'
     },
 
     // ========== 周期任务 (cron) ==========
     {
         id: 'tpl-daily-ai-news',
-        icon: 'fa-newspaper',
         triggerType: 'cron',
-        defaultPriority: 'medium',
-        defaultCategory: '资讯',
+        category: 'news',
         defaultCronMode: 'daily',
         defaultLocalHour: 8,
         defaultLocalMinute: 30
     },
     {
         id: 'tpl-daily-english',
-        icon: 'fa-spell-check',
         triggerType: 'cron',
-        defaultPriority: 'low',
-        defaultCategory: '学习',
+        category: 'study',
         defaultCronMode: 'daily',
         defaultLocalHour: 7,
         defaultLocalMinute: 0
     },
     {
         id: 'tpl-weekly-report',
-        icon: 'fa-chart-pie',
         triggerType: 'cron',
-        defaultPriority: 'medium',
-        defaultCategory: '工作',
+        category: 'work',
         defaultCronMode: 'weekly',
         defaultLocalHour: 17,
         defaultLocalMinute: 0,
@@ -102,30 +91,24 @@ export const TODO_TEMPLATES: TodoTemplate[] = [
     },
     {
         id: 'tpl-daily-question',
-        icon: 'fa-circle-question',
         triggerType: 'cron',
-        defaultPriority: 'low',
-        defaultCategory: '趣味',
+        category: 'fun',
         defaultCronMode: 'daily',
         defaultLocalHour: 9,
         defaultLocalMinute: 0
     },
     {
         id: 'tpl-bedtime-story',
-        icon: 'fa-book-open',
         triggerType: 'cron',
-        defaultPriority: 'low',
-        defaultCategory: '生活',
+        category: 'life',
         defaultCronMode: 'daily',
         defaultLocalHour: 20,
         defaultLocalMinute: 30
     },
     {
         id: 'tpl-movie-recommend',
-        icon: 'fa-film',
         triggerType: 'cron',
-        defaultPriority: 'low',
-        defaultCategory: '生活',
+        category: 'life',
         defaultCronMode: 'weekly',
         defaultLocalHour: 19,
         defaultLocalMinute: 0,
@@ -133,10 +116,8 @@ export const TODO_TEMPLATES: TodoTemplate[] = [
     },
     {
         id: 'tpl-parent-reminder',
-        icon: 'fa-heart',
         triggerType: 'cron',
-        defaultPriority: 'medium',
-        defaultCategory: '生活',
+        category: 'life',
         defaultCronMode: 'weekly',
         defaultLocalHour: 10,
         defaultLocalMinute: 0,
@@ -144,10 +125,8 @@ export const TODO_TEMPLATES: TodoTemplate[] = [
     },
     {
         id: 'tpl-history-today',
-        icon: 'fa-landmark',
         triggerType: 'cron',
-        defaultPriority: 'low',
-        defaultCategory: '资讯',
+        category: 'news',
         defaultCronMode: 'daily',
         defaultLocalHour: 8,
         defaultLocalMinute: 0
@@ -156,24 +135,20 @@ export const TODO_TEMPLATES: TodoTemplate[] = [
     // ========== 按需触发任务 (event) ==========
     {
         id: 'tpl-new-email-summary',
-        icon: 'fa-envelope-open-text',
         triggerType: 'event',
-        defaultPriority: 'medium',
-        defaultCategory: '工作',
+        category: 'work',
         defaultBundleName: 'mailbox',
         defaultEventName: 'newEmailCountsUpdated'
     },
     {
         id: 'tpl-wallpaper-gen',
-        icon: 'fa-image',
         triggerType: 'event',
-        defaultPriority: 'low',
-        defaultCategory: '创意'
+        category: 'creative'
     },
     // 每日定时任务
-    { id: 'tpl-agenda', icon: 'fa-calendar-days', ...daily },
-    { id: 'tpl-competitors', icon: 'fa-chart-line', ...daily },
-    { id: 'tpl-minutes', icon: 'fa-clipboard-list', ...daily },
-    { id: 'tpl-repo', icon: 'fa-code-branch', ...daily },
-    { id: 'tpl-reading', icon: 'fa-book-open', ...daily }
+    { id: 'tpl-agenda', category: 'work', ...daily },
+    { id: 'tpl-competitors', category: 'work', ...daily },
+    { id: 'tpl-minutes', category: 'work', ...daily },
+    { id: 'tpl-repo', category: 'work', ...daily },
+    { id: 'tpl-reading', category: 'study', ...daily }
 ];

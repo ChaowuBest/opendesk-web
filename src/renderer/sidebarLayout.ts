@@ -10,15 +10,12 @@
  */
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'opendesk-sidebar-collapsed';
+export const MAX_SIDEBAR_WIDTH_RATIO = 0.85;
 
 /** 与 splitter.js 中 #leftPanel 的 width 过渡（0.22s）保持一致，留出少量余量。 */
 const SIDEBAR_WIDTH_TRANSITION_MS = 240;
 
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
-
-type CollapsibleSplitter = HTMLElement & {
-    setCollapsed?: (collapsed: boolean) => void;
-};
 
 type SidebarLayoutController = {
     setCollapsed: (collapsed: boolean) => void;
@@ -130,7 +127,7 @@ function storeCollapsedState(collapsed: boolean): void {
 
 export function initializeSidebarLayout(root: Document = document): SidebarLayoutController | null {
     const appRoot = root.getElementById('app-root');
-    const splitter = root.querySelector('splitter-widget') as CollapsibleSplitter | null;
+    const splitter = root.querySelector<HTMLElement>('splitter-widget');
     const sidebar = root.getElementById('main-sidebar');
     const expandButton = root.getElementById('expand-sidebar-btn');
 
@@ -140,18 +137,18 @@ export function initializeSidebarLayout(root: Document = document): SidebarLayou
 
     const freezer = createRightPanelFreezer(root);
     const leftPanel = root.getElementById('leftPanel');
+    const slot = splitter.shadowRoot?.getElementById('leftPanel');
+    if (slot) slot.style.maxWidth = `${MAX_SIDEBAR_WIDTH_RATIO * 100}%`;
 
-    /**
-     * 逻辑上的收起状态。
-     *
-     * 收起时视觉状态（`data-collapsed` 与 `#leftPanel` 的 padding）要等到宽度过渡结束才切换，
-     * 所以不能用 class 反推当前状态——否则过渡中的第二次点击会被判成"没有变化"。
-     */
-    let collapsedState = readStoredCollapsedState();
+    const isNarrow = () => (root.defaultView?.innerWidth ?? Infinity) < 940;
+    let narrow = isNarrow();
+    // 预览和窄屏可以同时要求收起。退出其中一个时，另一个仍然有效。
+    let collapsedByWindow = narrow;
+    const previewRequests = new Set<string>();
+    let manuallyCollapsed = readStoredCollapsedState();
     let frozenWrapper: { element: HTMLElement; width: string } | null = null;
     let frozenSidebarOverflow: string | null = null;
     let frozenLeftPanelOverflow: string | null = null;
-    let pendingVisualState: boolean | null = null;
     let visualTimer: ReturnType<typeof setTimeout> | null = null;
     /** 上一次收起前测得的侧栏内容宽度，用于展开时把内容直接按目标宽度排版。 */
     let expandedContentWidth = 0;
@@ -172,7 +169,6 @@ export function initializeSidebarLayout(root: Document = document): SidebarLayou
      * splitter 还没渲染出分栏宽度时退回上次收起前实测的内容宽度。
      */
     const resolveExpandedContentWidth = (): number => {
-        const slot = splitter.shadowRoot?.getElementById('leftPanel');
         const slotWidth = slot ? Number.parseFloat(slot.style.width) : Number.NaN;
         if (!Number.isFinite(slotWidth) || slotWidth <= 0) {
             return expandedContentWidth;
@@ -187,7 +183,7 @@ export function initializeSidebarLayout(root: Document = document): SidebarLayou
                 padding = left + right;
             }
         }
-        return Math.max(0, slotWidth - padding);
+        return Math.max(0, Math.min(slotWidth, splitter.clientWidth * MAX_SIDEBAR_WIDTH_RATIO) - padding);
     };
 
     /**
@@ -240,32 +236,18 @@ export function initializeSidebarLayout(root: Document = document): SidebarLayou
         if (visualTimer !== null) {
             clearTimeout(visualTimer);
         }
-        pendingVisualState = collapsed;
         visualTimer = setTimeout(() => {
             visualTimer = null;
-            if (pendingVisualState !== null) {
-                applyVisualState(pendingVisualState);
-                pendingVisualState = null;
-            }
+            applyVisualState(collapsed);
             releaseContentFreeze();
         }, SIDEBAR_WIDTH_TRANSITION_MS);
     };
 
-    const applyCollapsedState = (collapsed: boolean, persist = true, animate = true): void => {
-        const stateChanged = collapsedState !== collapsed;
-        collapsedState = collapsed;
-        // 反向切换（过渡中连点）：丢弃还没落定的视觉状态，别让内容先切成窄条再切回来
-        const pendingTarget = pendingVisualState;
-        if (pendingTarget !== null && pendingTarget !== collapsed) {
-            pendingVisualState = null;
-        }
-        // 过渡中收到同向的重复请求（聚焦布局激活会再派发一次 collapsed:true）：
-        // 保持正在进行的动画与内容冻结，只同步状态，别让窄条在宽容器里提前冒出来
-        const sameTargetPending = animate && pendingTarget === collapsed;
-        const animateNow = animate && stateChanged && !prefersReducedMotion(root);
-        if (sameTargetPending) {
-            // 动画与收尾定时器都已在跑，不需要重新调度
-        } else if (!animateNow) {
+    const applyCollapsedState = (initial = false): boolean => {
+        const collapsed = manuallyCollapsed || collapsedByWindow || previewRequests.size > 0;
+        // 过渡中也以同步更新的属性为准，重复请求不打断已有动画。
+        if (!initial && splitter.hasAttribute('collapsed') === collapsed) return false;
+        if (initial || prefersReducedMotion(root)) {
             releaseContentFreeze();
             applyVisualState(collapsed);
         } else {
@@ -287,91 +269,60 @@ export function initializeSidebarLayout(root: Document = document): SidebarLayou
         }
         // 属性必须同步刷新：视觉状态被推迟到过渡结束，它就是这段时间里唯一可靠的状态来源
         splitter.toggleAttribute('collapsed', collapsed);
-        if (typeof splitter.setCollapsed === 'function') {
-            splitter.setCollapsed(collapsed);
-        }
         if (expandButton) {
             expandButton.hidden = !collapsed;
             expandButton.setAttribute('aria-expanded', String(!collapsed));
-        }
-        if (persist) {
-            storeCollapsedState(collapsed);
         }
         root.dispatchEvent(
             new CustomEvent('sidebar-visibility-changed', {
                 detail: { collapsed }
             })
         );
+        return true;
     };
 
-    // 中心的临时断点不改变用户在普通对话中选择的分栏状态。
-    const menu = root.getElementById('automation-menu');
-    const backdrop = root.getElementById('automation-backdrop');
-    let centerActive = false;
-    let mode: 'desktop' | 'rail' | 'drawer' = 'desktop';
-    const setDrawerOpen = (open: boolean): void => {
-        splitter.toggleAttribute('drawer-open', open);
-        menu?.setAttribute('aria-expanded', String(open));
-        if (open) sidebar.querySelector<HTMLElement>('#open-automation-btn')?.focus();
-    };
-    const toggleDrawer = (): void => setDrawerOpen(!splitter.hasAttribute('drawer-open'));
-    const closeDrawer = (): void => {
-        if (!splitter.hasAttribute('drawer-open')) return;
-        setDrawerOpen(false);
-        menu?.focus();
-    };
-    const onEscape = (event: KeyboardEvent): void => {
-        if (event.key === 'Escape') closeDrawer();
-    };
     const resize = (): void => {
-        const width = root.defaultView?.innerWidth ?? Infinity;
-        const next = !centerActive || width >= 940 ? 'desktop' : width < 760 ? 'drawer' : 'rail';
-        if (next === mode) return;
-        mode = next;
-        freezer.end();
-        pendingVisualState = null;
-        setDrawerOpen(false);
-        splitter.toggleAttribute('automation-drawer', mode === 'drawer');
-        applyCollapsedState(mode === 'desktop' ? readStoredCollapsedState() : mode === 'rail', false, false);
+        const next = isNarrow();
+        if (narrow === next) return;
+        narrow = next;
+        collapsedByWindow = narrow;
+        const active = root.activeElement;
+        if (!applyCollapsedState()) return;
+        if (narrow && sidebar.contains(active)) expandButton?.focus();
+        if (!narrow && (active === expandButton || sidebar.contains(active))) {
+            sidebar.querySelector<HTMLElement>('#create-task-btn')?.focus();
+        }
     };
-    const onViewChanged = (event: Event): void => {
-        centerActive = (event as CustomEvent).detail?.appBundle === 'todomgr';
-        setDrawerOpen(false);
-        resize();
+    const setCollapsed = (collapsed: boolean, persist = true, source = 'preview'): void => {
+        if (persist) {
+            collapsedByWindow = false;
+            previewRequests.clear();
+            manuallyCollapsed = collapsed;
+            storeCollapsedState(collapsed);
+        } else if (collapsed) {
+            previewRequests.add(source);
+        } else {
+            previewRequests.delete(source);
+        }
+        applyCollapsedState();
     };
-    root.defaultView?.addEventListener('od-view-changed', onViewChanged);
-    root.defaultView?.addEventListener('resize', resize);
-    menu?.addEventListener('click', toggleDrawer);
-    backdrop?.addEventListener('click', closeDrawer);
-    root.addEventListener('keydown', onEscape);
-
     const collapseRequestHandler = (event: Event): void => {
-        const detail = (event as CustomEvent<{ collapsed?: boolean; persist?: boolean }>).detail;
-        if (mode === 'drawer') return setDrawerOpen(detail?.collapsed === false);
-        applyCollapsedState(detail?.collapsed ?? true, mode === 'desktop' && (detail?.persist ?? true));
+        const detail = (event as CustomEvent<{ collapsed?: boolean; persist?: boolean; source?: string }>).detail;
+        setCollapsed(detail?.collapsed ?? true, detail?.persist, detail?.source);
     };
-    const expandClickHandler = (): void => applyCollapsedState(false, mode === 'desktop');
+    const expandClickHandler = (): void => setCollapsed(false);
 
+    root.defaultView?.addEventListener('resize', resize);
     root.addEventListener('sidebar-collapse-request', collapseRequestHandler);
-    if (expandButton) {
-        expandButton.addEventListener('click', expandClickHandler);
-    }
-
-    // 启动时直接落到存储的收起状态，没有过渡动画，不需要冻结
-    applyCollapsedState(collapsedState, false, false);
+    expandButton?.addEventListener('click', expandClickHandler);
+    applyCollapsedState(true);
 
     return {
-        setCollapsed: applyCollapsedState,
+        setCollapsed,
         destroy: () => {
-            root.defaultView?.removeEventListener('od-view-changed', onViewChanged);
             root.defaultView?.removeEventListener('resize', resize);
-            menu?.removeEventListener('click', toggleDrawer);
-            backdrop?.removeEventListener('click', closeDrawer);
-            root.removeEventListener('keydown', onEscape);
             root.removeEventListener('sidebar-collapse-request', collapseRequestHandler);
-            if (expandButton) {
-                expandButton.removeEventListener('click', expandClickHandler);
-            }
+            expandButton?.removeEventListener('click', expandClickHandler);
             releaseContentFreeze();
             freezer.end();
         }

@@ -1,5 +1,10 @@
 import { jest } from '@jest/globals';
 import { parseHTML } from 'linkedom';
+import {
+    initializeSidebarLayout,
+    isSidebarCollapsed,
+    MAX_SIDEBAR_WIDTH_RATIO
+} from '../../../renderer/sidebarLayout.js';
 
 describe('desktop sidebar layout', () => {
     let setStoredCollapsedState: jest.Mock;
@@ -34,52 +39,60 @@ describe('desktop sidebar layout', () => {
             },
             navigator: { language: 'zh-CN', languages: ['zh-CN'] }
         });
-        (window as any).settingAPI = undefined;
+        Object.assign(window, { settingAPI: undefined, innerWidth: 1024 });
     });
 
-    test('automation switches to a compact rail and a dismissible drawer without overwriting the desktop preference', async () => {
-        const { initializeSidebarLayout } = await import('../../../renderer/sidebarLayout.js');
-        document.body.insertAdjacentHTML('beforeend', '<button id="automation-menu"></button>');
-        const splitter = document.querySelector('splitter-widget')!;
-        const controller = initializeSidebarLayout();
-        Object.assign(window, { innerWidth: 900 });
-        window.dispatchEvent(new CustomEvent('od-view-changed', { detail: { appBundle: 'todomgr' } }));
-        expect(splitter.hasAttribute('collapsed')).toBe(true);
-        Object.assign(window, { innerWidth: 736 });
+    function resize(innerWidth: number) {
+        Object.assign(window, { innerWidth });
         window.dispatchEvent(new Event('resize'));
-        expect(splitter.hasAttribute('automation-drawer')).toBe(true);
-        document.getElementById('automation-menu')!.click();
-        expect(splitter.hasAttribute('drawer-open')).toBe(true);
-        document.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
-        expect(splitter.hasAttribute('drawer-open')).toBe(false);
-        window.dispatchEvent(new CustomEvent('od-view-changed', { detail: { view: 'home' } }));
-        expect(splitter.hasAttribute('automation-drawer')).toBe(false);
-        expect(splitter.hasAttribute('collapsed')).toBe(false);
+    }
+
+    function collapseRequest(collapsed: boolean, persist = true) {
+        document.dispatchEvent(new CustomEvent('sidebar-collapse-request', { detail: { collapsed, persist } }));
+    }
+
+    test('narrow windows auto-collapse only on startup or when crossing from wide to narrow', () => {
+        resize(736);
+        const controller = initializeSidebarLayout()!;
+        expect(isSidebarCollapsed()).toBe(true);
         expect(setStoredCollapsedState).not.toHaveBeenCalled();
-        controller?.destroy();
+
+        document.getElementById('expand-sidebar-btn')!.click();
+        resize(800);
+        expect(isSidebarCollapsed()).toBe(false);
+        resize(1024);
+        resize(736);
+        expect(isSidebarCollapsed()).toBe(true);
+        resize(1024);
+        expect(isSidebarCollapsed()).toBe(false);
+        controller.destroy();
     });
 
-    test('collapses from the sidebar request and expands from the rail button', async () => {
-        jest.useFakeTimers();
-        const { initializeSidebarLayout } = await import('../../../renderer/sidebarLayout.js');
-        const splitter = document.querySelector('splitter-widget') as HTMLElement & {
-            setCollapsed: jest.Mock;
-        };
-        splitter.setCollapsed = jest.fn();
+    test('closing a preview or widening the window respects the latest manual choice', () => {
+        const controller = initializeSidebarLayout()!;
+        controller.setCollapsed(true);
+        resize(736);
+        controller.setCollapsed(false);
+        resize(1024);
+        expect(isSidebarCollapsed()).toBe(false);
 
+        collapseRequest(true, false);
+        controller.setCollapsed(true);
+        collapseRequest(false, false);
+        expect(isSidebarCollapsed()).toBe(true);
+        controller.destroy();
+    });
+
+    test('collapses from the sidebar request and expands from the rail button', () => {
+        jest.useFakeTimers();
         const controller = initializeSidebarLayout();
         const appRoot = document.getElementById('app-root')!;
         const sidebar = document.getElementById('main-sidebar')!;
         const expandButton = document.getElementById('expand-sidebar-btn')!;
 
-        document.dispatchEvent(
-            new CustomEvent('sidebar-collapse-request', {
-                detail: { collapsed: true },
-                bubbles: true
-            })
-        );
+        collapseRequest(true);
 
-        expect(splitter.setCollapsed).toHaveBeenLastCalledWith(true);
+        expect(isSidebarCollapsed()).toBe(true);
         expect(expandButton.hidden).toBe(false);
         // 窄条内容与收起后的 padding 要等宽度过渡跑完才切，否则会在 316px 容器里闪一下
         expect(appRoot.classList.contains('sidebar-collapsed')).toBe(false);
@@ -92,7 +105,7 @@ describe('desktop sidebar layout', () => {
         expandButton.click();
 
         // 展开方向立即切回完整侧边栏，避免内容被 50px 容器挤成窄高条
-        expect(splitter.setCollapsed).toHaveBeenLastCalledWith(false);
+        expect(isSidebarCollapsed()).toBe(false);
         expect(appRoot.classList.contains('sidebar-collapsed')).toBe(false);
         expect(sidebar.hasAttribute('data-collapsed')).toBe(false);
         expect(expandButton.hidden).toBe(true);
@@ -138,75 +151,64 @@ describe('desktop sidebar layout', () => {
         );
     });
 
-    test('supports temporary automatic collapse without overwriting the user preference', async () => {
-        const { initializeSidebarLayout } = await import('../../../renderer/sidebarLayout.js');
-        const splitter = document.querySelector('splitter-widget') as HTMLElement & {
-            setCollapsed: jest.Mock;
-        };
-        splitter.setCollapsed = jest.fn();
-        const controller = initializeSidebarLayout();
-        setStoredCollapsedState.mockClear();
+    test('preview and narrow window each keep the sidebar collapsed without changing the preference', () => {
+        const controller = initializeSidebarLayout()!;
+        collapseRequest(true, false);
+        expect(isSidebarCollapsed()).toBe(true);
+        resize(736);
+        collapseRequest(false, false);
+        expect(isSidebarCollapsed()).toBe(true);
 
-        document.dispatchEvent(
-            new CustomEvent('sidebar-collapse-request', {
-                detail: { collapsed: true, persist: false },
-                bubbles: true
-            })
-        );
-
-        expect(splitter.setCollapsed).toHaveBeenLastCalledWith(true);
+        collapseRequest(true, false);
+        resize(1024);
+        expect(isSidebarCollapsed()).toBe(true);
+        collapseRequest(false, false);
+        expect(isSidebarCollapsed()).toBe(false);
         expect(setStoredCollapsedState).not.toHaveBeenCalled();
-        controller?.destroy();
+        controller.destroy();
     });
 
-    test('keeps the sidebar content at its expanded width while expanding', async () => {
+    test.each([
+        [376, 376],
+        [800, 736 * MAX_SIDEBAR_WIDTH_RATIO]
+    ])('clamps the expanding sidebar to the available width (%i)', (width, expected) => {
         jest.useFakeTimers();
-        const { initializeSidebarLayout } = await import('../../../renderer/sidebarLayout.js');
-        const splitter = document.querySelector('splitter-widget') as HTMLElement & {
-            setCollapsed: jest.Mock;
-            shadowRoot: ShadowRoot | null;
-        };
-        splitter.setCollapsed = jest.fn();
+        const splitter = document.querySelector('splitter-widget')!;
         // splitter 记录的分栏宽度；#leftPanel 在测试里没有内边距
         const shadow = splitter.attachShadow({ mode: 'open' });
         const slot = document.createElement('div');
         slot.id = 'leftPanel';
-        slot.style.width = '376px';
+        Object.defineProperty(splitter, 'clientWidth', { value: 736 });
+        slot.style.width = `${width}px`;
         shadow.appendChild(slot);
 
         const controller = initializeSidebarLayout();
         const wrapper = document.querySelector('.sb-full-wrapper') as HTMLElement;
-        const collapseRequest = (collapsed: boolean) =>
-            document.dispatchEvent(new CustomEvent('sidebar-collapse-request', { detail: { collapsed } }));
 
         collapseRequest(true);
         jest.advanceTimersByTime(240);
         collapseRequest(false);
 
         // 展开时内容必须按目标宽度排版，否则会被 50px 容器挤成一列窄高条
-        expect(wrapper.style.width).toBe('376px');
+        expect(wrapper.style.width).toBe(`${expected}px`);
+        expect(slot.style.width).toBe(`${width}px`);
 
         jest.advanceTimersByTime(240);
         expect(wrapper.style.width || '').toBe('');
         controller?.destroy();
     });
 
-    test('keeps the collapse transition running when the same state is requested again', async () => {
+    test('keeps the collapse transition running when the same state is requested again', () => {
         jest.useFakeTimers();
-        const { initializeSidebarLayout } = await import('../../../renderer/sidebarLayout.js');
-        const splitter = document.querySelector('splitter-widget') as HTMLElement & { setCollapsed: jest.Mock };
-        splitter.setCollapsed = jest.fn();
         const controller = initializeSidebarLayout();
         const appRoot = document.getElementById('app-root')!;
         const wrapper = document.querySelector('.sb-full-wrapper') as HTMLElement;
         wrapper.getBoundingClientRect = () => ({ width: 316 }) as unknown as DOMRect;
-        const collapseRequest = (collapsed: boolean) =>
-            document.dispatchEvent(new CustomEvent('sidebar-collapse-request', { detail: { collapsed } }));
 
         collapseRequest(true);
         // 聚焦布局激活时会再派发一次 collapsed:true（persist:false）。重复请求不能打断
         // 正在进行的收起动画，否则窄条会在 316px 容器里立刻冒出来、闪一下
-        collapseRequest(true);
+        collapseRequest(true, false);
 
         expect(appRoot.classList.contains('sidebar-collapsed')).toBe(false);
         expect(wrapper.style.width).toBe('316px');
@@ -217,15 +219,10 @@ describe('desktop sidebar layout', () => {
         controller?.destroy();
     });
 
-    test('reports the collapsed state while the transition is still running', async () => {
+    test('reports the collapsed state while the transition is still running', () => {
         jest.useFakeTimers();
-        const { initializeSidebarLayout, isSidebarCollapsed } = await import('../../../renderer/sidebarLayout.js');
-        const splitter = document.querySelector('splitter-widget') as HTMLElement & { setCollapsed: jest.Mock };
-        splitter.setCollapsed = jest.fn();
         const controller = initializeSidebarLayout();
         const appRoot = document.getElementById('app-root')!;
-        const collapseRequest = (collapsed: boolean) =>
-            document.dispatchEvent(new CustomEvent('sidebar-collapse-request', { detail: { collapsed } }));
 
         collapseRequest(true);
         // 视觉状态（class）被推迟到过渡结束，过渡中只能以 splitter 的收起属性为准：
@@ -239,15 +236,10 @@ describe('desktop sidebar layout', () => {
         controller?.destroy();
     });
 
-    test('keeps the full sidebar visible when the state flips mid-transition', async () => {
+    test('keeps the full sidebar visible when the state flips mid-transition', () => {
         jest.useFakeTimers();
-        const { initializeSidebarLayout } = await import('../../../renderer/sidebarLayout.js');
-        const splitter = document.querySelector('splitter-widget') as HTMLElement & { setCollapsed: jest.Mock };
-        splitter.setCollapsed = jest.fn();
         const controller = initializeSidebarLayout();
         const sidebar = document.getElementById('main-sidebar')!;
-        const collapseRequest = (collapsed: boolean) =>
-            document.dispatchEvent(new CustomEvent('sidebar-collapse-request', { detail: { collapsed } }));
 
         collapseRequest(true);
         // 收起还没落定就反向展开：窄条状态不能被应用，否则会先闪成一条再切回完整侧栏
@@ -269,24 +261,17 @@ describe('desktop sidebar layout', () => {
             return { panel, inner };
         };
 
-        const collapse = (detail: Record<string, unknown> = { collapsed: true }): void => {
-            document.dispatchEvent(new CustomEvent('sidebar-collapse-request', { detail, bubbles: true }));
-        };
-
         afterEach(() => {
             jest.useRealTimers();
             delete (window as any).matchMedia;
         });
 
-        test('freezes the content width for the duration of the width transition', async () => {
+        test('freezes the content width for the duration of the width transition', () => {
             jest.useFakeTimers();
             const { panel, inner } = prepareRightPanel();
-            const { initializeSidebarLayout } = await import('../../../renderer/sidebarLayout.js');
-            const splitter = document.querySelector('splitter-widget') as HTMLElement & { setCollapsed: jest.Mock };
-            splitter.setCollapsed = jest.fn();
             const controller = initializeSidebarLayout();
 
-            collapse();
+            collapseRequest(true);
 
             // 精确浮点宽度：取整会与 100% 产生亚像素差异，赋值瞬间就会触发一次全量重排
             expect(inner.style.width).toBe(`${RIGHT_PANEL_WIDTH}px`);
@@ -298,18 +283,15 @@ describe('desktop sidebar layout', () => {
             controller?.destroy();
         });
 
-        test('keeps the first frozen width when the state toggles rapidly', async () => {
+        test('keeps the first frozen width when the state toggles rapidly', () => {
             jest.useFakeTimers();
             const { inner } = prepareRightPanel();
-            const { initializeSidebarLayout } = await import('../../../renderer/sidebarLayout.js');
-            const splitter = document.querySelector('splitter-widget') as HTMLElement & { setCollapsed: jest.Mock };
-            splitter.setCollapsed = jest.fn();
             const controller = initializeSidebarLayout();
 
-            collapse();
+            collapseRequest(true);
             // 动画中途再点一次：不能按当前（过渡中的）可视宽度重新取基准，否则内容会跳宽
             inner.getBoundingClientRect = () => ({ width: 1200 }) as unknown as DOMRect;
-            collapse({ collapsed: false });
+            collapseRequest(false);
 
             expect(inner.style.width).toBe(`${RIGHT_PANEL_WIDTH}px`);
             jest.advanceTimersByTime(240);
@@ -317,31 +299,25 @@ describe('desktop sidebar layout', () => {
             controller?.destroy();
         });
 
-        test('skips the freeze when the user prefers reduced motion', async () => {
+        test('skips the freeze when the user prefers reduced motion', () => {
             jest.useFakeTimers();
             const { panel, inner } = prepareRightPanel();
             (window as any).matchMedia = () => ({ matches: true });
-            const { initializeSidebarLayout } = await import('../../../renderer/sidebarLayout.js');
-            const splitter = document.querySelector('splitter-widget') as HTMLElement & { setCollapsed: jest.Mock };
-            splitter.setCollapsed = jest.fn();
             const controller = initializeSidebarLayout();
 
-            collapse();
+            collapseRequest(true);
 
             expect(inner.style.width).toBe('100%');
             expect(panel.style.overflowX).not.toBe('hidden');
             controller?.destroy();
         });
 
-        test('restores the content width when the controller is destroyed', async () => {
+        test('restores the content width when the controller is destroyed', () => {
             jest.useFakeTimers();
             const { panel, inner } = prepareRightPanel();
-            const { initializeSidebarLayout } = await import('../../../renderer/sidebarLayout.js');
-            const splitter = document.querySelector('splitter-widget') as HTMLElement & { setCollapsed: jest.Mock };
-            splitter.setCollapsed = jest.fn();
             const controller = initializeSidebarLayout();
 
-            collapse();
+            collapseRequest(true);
             expect(inner.style.width).toBe(`${RIGHT_PANEL_WIDTH}px`);
 
             controller?.destroy();

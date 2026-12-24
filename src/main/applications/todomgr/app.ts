@@ -34,8 +34,20 @@ import { GlobalState } from '../../aikernel/states/global.js';
 import { AgentRegistry } from '../../aikernel/agents/registry.js';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
+import { Marked } from 'marked';
+import { parseHTML } from 'linkedom';
+import stripAnsi from 'strip-ansi';
+import { doubleTildeStrikethrough } from '../../../common/markdown/double-tilde-strikethrough.js';
+import { AssistantMessage, type UserMessage } from '../../aikernel/messages.js';
 import { busyTaskRoots } from '../../../common/utils/taskRoot.js';
-import { extractRunResult, finalAnswer, isFirstAutomationTurn } from '../../../common/automation.js';
+import {
+    extractRunResult,
+    finalAnswer,
+    isAutomationPrompt,
+    isFirstAutomationTurn
+} from '../../../common/automation.js';
 import { TaskState } from '../../aikernel/states/tasks.js';
 
 import { MEMORY_REVIEW_TASK_NAME } from '../../aikernel/memory/review.js';
@@ -69,6 +81,7 @@ import {
 import type { ReasoningEffort } from '../../aikernel/types/reasoning.js';
 
 const MEMORY_REVIEW_AUTOMATION_ID = 'memory-review';
+const summaryMarkdown = new Marked(doubleTildeStrikethrough);
 const needsStop = (task?: TaskState) => task?.task_status === 'running' || task?.task_status === 'waiting';
 
 function terminalStatusOf(task: TaskState): TerminalStatus {
@@ -78,19 +91,89 @@ function terminalStatusOf(task: TaskState): TerminalStatus {
     return task.finished_successfully ? 'succeeded' : 'interrupted';
 }
 
-function readRunSummary(task: TaskState, status: TerminalStatus) {
-    const last = task.chat_context.messages.findLast((message) => message.role === 'assistant');
+function readRunSummary(task: TaskState, status: Run['status']) {
+    // 旧存档可能没有轮次元数据，甚至只保存了回答。首轮为空也不能越过追问找正文。
+    let last, prompt;
+    for (const message of task.chat_context.messages) {
+        if (message.role === 'compact_separator') continue;
+        if (message.metadata?.origin?.reason === 'continue_from_here') break;
+        const turn = message.metadata?.execution;
+        if ((turn?.generation ?? 1) > 1 || (turn?.turnId && prompt?.turnId && turn.turnId !== prompt.turnId)) break;
+        if (isAutomationPrompt(message)) {
+            if (prompt || last) break;
+            prompt = turn ?? {};
+        }
+        if (message.role === 'assistant') last = message;
+    }
     if (status === 'failed') {
         const error = last?.content.at(-1);
         return error?.type === 'error' ? error.title : translate('error.completion.response_generation_failed');
     }
-    if (!last) return;
-    const { text } = finalAnswer(last.content);
+    // 与极简模式一致，只合并最后一次工具调用之后的正文。
+    let text = finalAnswer(last?.content ?? []).text.trim();
+    if (!text) return;
+    // 旧记录可能把思考保存在正文开头。沿用消息解析规则，避免把思考里的示例当成摘要协议。
+    if (text.startsWith('<think>')) {
+        const body = new AssistantMessage().appendText(text).content.at(-1);
+        if (body?.type !== 'text') return;
+        text = body.text.trim();
+    }
     // 记忆维护提示词约定的固定回复，展示时使用本地化文案。
     const memoryReview = isMemoryReviewTask(task);
-    if (status === 'succeeded' && memoryReview && /^无长期记忆更新。?$/.test(text.trim()))
-        return t('run.memoryUnchanged');
-    return extractRunResult(text, memoryReview).summary;
+    if (status === 'succeeded' && memoryReview && /^无长期记忆更新。?$/.test(text)) return t('run.memoryUnchanged');
+    const start = text.lastIndexOf('\n') + 1;
+    const { summary } = extractRunResult(text.slice(start));
+    if (summary) return summary;
+    if (status !== 'succeeded') return;
+    // 只剔除合法但内容为空的协议行。类型不符或带业务字段的 JSON 保留。
+    return plainRunSummary(summary === '' ? text.slice(0, start) : text);
+}
+
+function plainRunSummary(text: string) {
+    try {
+        const html = summaryMarkdown.parse(stripAnsi(runSummaryPreview(text)), { async: false });
+        const body = html.replace(/<(\/?think)>/gi, '&lt;$1&gt;');
+        const { document } = parseHTML(`<html><body>${body}</body></html>`);
+        for (const node of document.querySelectorAll('script,style,template,[hidden]')) node.remove();
+        for (const cell of document.querySelectorAll('td,th')) cell.append(' ');
+        const plain = document.body.innerText.replace(/[\s\p{Cc}]+/gu, ' ').trim();
+        return Array.from(plain).slice(0, 200).join('') || undefined;
+    } catch (error) {
+        logger.warn(`[todomgr] 提取执行摘要失败: ${error}`);
+    }
+}
+
+// 只在预览范围内找标记。保留代码里的字面内容，跳过注释和链接地址，避免截断后被当成正文。
+function runSummaryPreview(text: string) {
+    const marker = /(`+|~{3,})[\s\S]*?(?:\1|$)|<!--|<img\b(?=[^>]*data:image\/)|\]\((?=\s*(?:\w+:|[^\s)]+(?:\)|$)))/i;
+    let preview = '';
+    for (let i = 0; i < text.length && preview.length < 1024;) {
+        const chunk = text.slice(i, i + 1024 - preview.length);
+        const match = marker.exec(chunk);
+        if (!match) return preview + chunk;
+        preview += chunk.slice(0, match.index);
+        i += match.index + match[0].length;
+        if (match[1]) preview += match[0];
+        else if (match[0].startsWith('<')) {
+            const close = match[0] === '<!--' ? '-->' : '>';
+            const end = text.indexOf(close, i);
+            if (end === -1) break;
+            i = end + close.length;
+        } else {
+            preview += match[0] + ')';
+            const parens = /\\.|[()]/g;
+            parens.lastIndex = i;
+            let depth = 1;
+            while (depth) {
+                const next = parens.exec(text);
+                if (!next) return preview;
+                if (next[0] === '(') depth++;
+                if (next[0] === ')') depth--;
+            }
+            i = parens.lastIndex;
+        }
+    }
+    return preview;
 }
 
 function isMemoryReviewTask(task: TaskState) {
@@ -141,10 +224,13 @@ function projectMissingRuns(
     return runs;
 }
 
+type MissingSummary = { run: Run; task: TaskState };
+
 export class TodoMgrApplication extends BaseApplication {
     // 旧记录可能共用对话。只记录当前轮已提交追问的来源，不改写历史。
     private readonly followUps = new WeakMap<TaskState, { id: string; generation: number }>();
     private readonly pendingFinishes = new Map<string, Outcome>();
+    private readonly checkedSummaries = new WeakSet<TaskState>();
 
     constructor() {
         super('todomgr', true);
@@ -155,9 +241,55 @@ export class TodoMgrApplication extends BaseApplication {
         if (!task?.internal || task.origin) return;
         task.extensions.attachFactory('automation_creation', () => {
             const release = registerTaskNotificationCommand(taskId, 'openAutomationCreation');
+            const prefix = '/manage-global-todos ';
+            let replayFirst = false;
+            let restoreInput: (() => void) | undefined;
+            const watchInput = (replay?: UserMessage) => {
+                const context = task.chat_context;
+                // 重发时窗口已订阅，暂时隐藏该条消息的原文和技能链接，回退后的 reload 会显示还原结果。
+                if (replay) replay.internal = true;
+                const unsubscribe = context.onMessageAppend((message) => {
+                    if (message.role === 'assistant') restoreInput?.();
+                });
+                // 助手消息入列时技能链接已生成，预加载仍使用独立的提交原文。
+                restoreInput = () => {
+                    unsubscribe();
+                    restoreInput = undefined;
+                    if (replay) delete replay.internal;
+                    const user = replay ?? context.lastUserMessage();
+                    if (!user || user.internal) return;
+                    const text = user.content.find((part) => part.type === 'text');
+                    if (!text) return;
+                    const link = '[manage-global-todos](opendesk-skill:todomgr/manage-global-todos) ';
+                    if (user.rawText?.startsWith(prefix)) user.rawText = user.rawText.slice(prefix.length);
+                    const injected = text.text.startsWith(link) ? link : prefix;
+                    if (!text.text.startsWith(injected)) return;
+                    text.text = text.text.slice(injected.length);
+                    text.invalidateRender();
+                };
+            };
+            watchInput();
             return {
                 key: 'automation_creation',
+                onHistoryMutation() {
+                    replayFirst = !task.chat_context.messages.some((m) => m.role === 'user' && !m.internal);
+                },
+                async handleUserMessage(message, imageDataUris, options) {
+                    if (!replayFirst || options?.internal) return;
+                    // 重发也会经过本扩展，先消费标记，避免重复提交。
+                    replayFirst = false;
+                    try {
+                        return await task.submitUserMessage(prefix + message, {
+                            imageDataUris,
+                            interactive: true,
+                            onUserMessageCommitted: () => watchInput(task.chat_context.lastUserMessage())
+                        });
+                    } finally {
+                        restoreInput?.();
+                    }
+                },
                 onTaskLifecycle(event) {
+                    if (event.type === 'stop' || event.type === 'dispose') restoreInput?.();
                     if (event.type === 'dispose') release();
                 }
             };
@@ -205,7 +337,7 @@ export class TodoMgrApplication extends BaseApplication {
             if (!isFirstAutomationTurn(task.chat_context.messages)) return;
             run.finishedAt = task.finished_at.getTime();
             run.status = terminalStatusOf(task);
-            run.summary = readRunSummary(task, run.status);
+            run.summary ??= readRunSummary(task, run.status);
         }
         const indexed = new Map<string, TaskState>();
         const live: Run[] = [];
@@ -270,10 +402,18 @@ export class TodoMgrApplication extends BaseApplication {
     async getScheduledOutcomes() {
         const { runs, memoryEnabled, indexed, archivedTitles } = await this.readScheduledHistory();
         const unavailable: string[] = [];
+        const missing: MissingSummary[] = [];
+        const shared = sharedTaskIds(runs);
         for (const run of runs) {
             delete run.owner;
             if (!run.taskId) continue;
             const task = indexed.get(run.taskId);
+            const missingResult = !run.summary && !isActiveRun(run) && run.status !== 'failed';
+            const eligible = task && !needsStop(task) && !task.memoryMaintenance && !task._corrupted;
+            if (missingResult && eligible && !shared.has(run.taskId) && !this.checkedSummaries.has(task)) {
+                this.checkedSummaries.add(task);
+                missing.push({ run, task });
+            }
             if (!task) unavailable.push(run.id);
             // 早期执行没有独立的计划名，只在展示时从任务索引补标题。
             else if (run.automationId === LEGACY_AUTOMATION_ID && !run.summary && task.task_name)
@@ -283,7 +423,39 @@ export class TodoMgrApplication extends BaseApplication {
                 Object.assign(run, { followUp: true });
             }
         }
+        if (missing.length)
+            void this.fillSummaries(missing).catch((error) => {
+                for (const { task } of missing) this.checkedSummaries.delete(task);
+                logger.warn(`[todomgr] 补写执行摘要失败: ${error}`);
+            });
         return { memory: memoryEnabled, runs: runs.sort((a, b) => compareRuns(b, a)), archivedTitles, unavailable };
+    }
+
+    private async fillSummaries(missing: MissingSummary[]) {
+        const store = this.runs;
+        const updates = new Map<string, Run>();
+        for (const { run, task } of missing) {
+            await yieldToEventLoop();
+            try {
+                // 锁外只读懒加载存档，不访问其 chat_context getter 或恢复 Agent。
+                if (!task.task_manager_state.isTaskAvailable(task)) continue;
+                let source = task;
+                if (!task._fullyLoaded) {
+                    const file = task._lazyFilePath;
+                    if (!file || path.basename(file) !== task.task_id + '.json') continue;
+                    source = JSON.parse(await readFile(file, 'utf8'));
+                }
+                if (source.task_id !== run.taskId || !ownsRun(source, run.automationId)) continue;
+                if (!Array.isArray(source.chat_context?.messages)) continue;
+                const summary = readRunSummary(source, run.status);
+                if (summary) updates.set(run.id, { ...run, summary });
+            } catch (error) {
+                this.checkedSummaries.delete(task);
+                logger.warn(`[todomgr] 读取执行摘要失败: ${error}`);
+            }
+        }
+        // 索引按整份文件原子写入，收齐后只提交、刷新一次。
+        if (updates.size && (await store.fillSummaries(updates))) this.publishRunChange();
     }
 
     async getUnreadRuns() {

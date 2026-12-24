@@ -15,7 +15,7 @@ import { escapeHtml } from '../../../../common/utils/escape.js';
 import { CENTER_CSS } from './center-style.js';
 import { ExecutionList, formatDate, type ExecutionSource } from './execution-list.js';
 import { icon } from './icons.js';
-import type { Run } from '../automation-runs.js';
+import type { Run, RunTarget } from '../automation-runs.js';
 import { showWorkspacePicker } from '../../../../renderer/components/workspacePicker.js';
 import {
     showConfirmModal,
@@ -29,7 +29,7 @@ import {
 } from '../../../../renderer/components/dropdown-select.js';
 import { createRendererTranslator, onLocalePacksChanged, resolveRendererLocale } from '../../../../renderer/locale.js';
 import { createTranslatorForTodoMgr } from '../locale/renderer.js';
-import { TODO_TEMPLATES, type TodoTemplate } from '../templates.js';
+import { TEMPLATE_CATEGORIES, TODO_TEMPLATES, type TodoTemplate } from '../templates.js';
 import {
     REASONING_EFFORT_LABEL_KEYS,
     REASONING_EFFORT_UI_OPTIONS,
@@ -49,6 +49,7 @@ import {
 import { TimeSchedulePicker, TIME_SCHEDULE_CSS } from './time-schedule-picker.js';
 import { describeLegacyCronInTimezone, getLegacyRecurrenceInTimezone } from './legacy-timezone.js';
 import { parseLegacyCronRecurrence } from '../legacy-cron.js';
+import { updatePlanList } from './plan-list-motion.js';
 import {
     LEGACY_AUTOMATION_ID,
     isActiveRun,
@@ -349,7 +350,6 @@ const BUTTON_BASE =
     'tm-btn inline-flex items-center justify-center gap-1.5 py-[7px] px-[13px] rounded-lg fs-md font-medium cursor-pointer border wrap-anywhere active:bg-(--tm-surface-pressed) disabled:cursor-default disabled:opacity-55';
 const BUTTON = `${BUTTON_BASE} border-(--tm-border-strong) bg-(--tm-surface) text-(--tm-text) hover:bg-(--tm-surface-hover)`;
 const PRIMARY = `${BUTTON_BASE} tm-btn-primary bg-[#d93827] text-white border-transparent`;
-const WORKSPACE_SELECT_DEFAULT = 'default';
 const WORKSPACE_SELECT_ISOLATED = 'isolated';
 const WORKSPACE_SELECT_OTHER = 'other';
 const WORKSPACE_SELECT_PATH_PREFIX = 'path:';
@@ -358,15 +358,10 @@ const WORKSPACE_SELECT_PATH_PREFIX = 'path:';
  *  HELPERS
  * ═══════════════════════════════════════════════════ */
 
-function getWorkspaceDirName(workspacePath: string): string {
-    const normalized = workspacePath.replace(/\\/g, '/').replace(/\/+$/, '');
-    return normalized.split('/').filter(Boolean).pop() || normalized || workspacePath;
-}
-
 function getTodoWorkspaceSelectValue(workspace?: TodoWorkspaceConfig): string {
     if (workspace?.type === 'isolated') return WORKSPACE_SELECT_ISOLATED;
     if (workspace?.type === 'path' && workspace.path) return `${WORKSPACE_SELECT_PATH_PREFIX}${workspace.path}`;
-    return WORKSPACE_SELECT_DEFAULT;
+    return '';
 }
 
 function getWorkspaceDisplayName(workspace: TodoWorkspaceConfig | undefined, t: Translator): string {
@@ -396,7 +391,7 @@ function formatTriggerTime(date: Date, timezone: string | undefined, t: Translat
     const [localDate, time] = formatDatetimeLocal(date.toISOString(), timezone).split('T');
     const [, month, day] = localDate.split('-').map(Number);
     const monthName = t(`date.month.${month}`);
-    return `${t('date.format.monthDayTime', { month, monthName, day, time })} (${timezone})`;
+    return t('date.format.monthDayTime', { month, monthName, day, time });
 }
 
 function getTriggerSummary(todo: GlobalTodo, t: Translator, events: AppEvent[]): string {
@@ -411,14 +406,18 @@ function getTriggerSummary(todo: GlobalTodo, t: Translator, events: AppEvent[]):
             }
         }
         case 'cron': {
-            if (todo.trigger.timezone === undefined)
-                return describeLegacyCronInTimezone(todo.trigger, getSystemTimezone(), t);
-            const timezone = todo.trigger.timezone ?? 'UTC';
-            return todo.trigger.recurrence
-                ? describeTodoRecurrence(todo.trigger.recurrence, t, timezone)
-                : todo.trigger.cronExpression
-                  ? describeLegacyRecurrence(todo.trigger.cronExpression, t, timezone)
-                  : t('trigger.summary.cron');
+            const { recurrence, cronExpression, timezone } = todo.trigger;
+            if (timezone === undefined) {
+                const local = getSystemTimezone();
+                // 旧规则跨日时会同时标注 UTC 和本地时区，保留换算时间和日期偏移。
+                return describeLegacyCronInTimezone(todo.trigger, local, t)
+                    .replace(' (UTC)', '')
+                    .replace(` (${local})`, '');
+            }
+            if (recurrence) return describeTodoRecurrence(recurrence, t, timezone, false);
+            return cronExpression
+                ? describeLegacyRecurrence(cronExpression, t, timezone).replace(` (${timezone})`, '')
+                : t('trigger.summary.cron');
         }
         case 'event': {
             const label = localizedEventLabel(todo.trigger, t);
@@ -467,6 +466,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
     private _channelEventUnsubscribers: Array<() => void> = [];
     private _cachedEvents: AppEvent[] = [];
     private _eventsReady?: Promise<void>;
+    private cardDefaults?: { configured?: string; workspace?: string | null; model?: string };
     private _chatModels: TodoChatModelSummary[] = [];
     private _defaultModelAlias = '';
     private _modelPickerCleanup: (() => void) | null = null;
@@ -491,18 +491,20 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
 
     private revision = 0;
     private confirmingDelete = false;
+    private planChange?: { id: string; enabled: boolean };
+    private deletingPlan?: { id: string; runIds: Set<string> };
+    private planMarkup = { toolbar: '', options: '', rows: '' };
     private action = {};
     private globalTodos: GlobalTodo[] = [];
     private selectedTodoId: string | null = null;
     private recentFirst = false;
     private collapsed: Record<string, boolean> = {};
-    private tab = 'mine';
+    // undefined 为普通编辑，null 为创建首页，子页返回到之前的入口或筛选位置。
+    private creationBack?: (() => void) | null;
     private isEditing = false;
     private folded = false;
     private expanded = false;
     private runs: (Run & { followUp?: boolean })[] = [];
-    private readonly todoTitles = new Map<string, string>();
-    private archivedTitles = new Map<string, string>();
     private unavailable = new Set<string>();
     private builtIn = false;
     private historyError = false;
@@ -540,7 +542,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             return;
         }
         if (event.key !== 'Escape') return;
-        if (this.isEditing) this.closeEditor();
+        if (this.isEditing) this.closeEditor(true);
         else if (this.reading) this.leaveRun();
         else if (this.list.selected) {
             this.list.selected = undefined;
@@ -562,7 +564,8 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         this._applyLocaleSetting(setting);
         // 等待设置加载期间元素可能已被移除，避免对脱离 DOM 的元素继续渲染
         if (!this.isConnected) return;
-        this._subscribeLocaleChanges();
+        void this.updateCardDefaults(setting);
+        this._subscribeSettingChanges();
         this.render();
         // 所有宿主都需要首屏数据。语言初始化期间收到的导航由这次加载处理。
         this.updates = window.applicationAPI;
@@ -583,6 +586,8 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         this.updates?.unsubscribe?.('scheduledRunsUpdated');
         this.updates?.unsubscribe?.('globalTodosUpdated');
         this.updates = undefined;
+        this.planChange = undefined;
+        this.deletingPlan = undefined;
         this.layoutObserver?.disconnect();
         this.pageObserver?.disconnect();
         this.revision++;
@@ -602,11 +607,25 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         this._eventsReady = undefined;
     }
 
+    private async updateCardDefaults(setting?: { default_workspace?: string; default_model?: string }) {
+        const configured = setting?.default_workspace;
+        const model = setting?.default_model;
+        const previous = this.cardDefaults;
+        if (previous && previous.configured === configured && previous.model === model) return;
+        // 配置目录失效时，实际工作空间可能是临时目录。
+        const workspace = previous?.configured === configured ? previous?.workspace : undefined;
+        const next = { configured, model, workspace };
+        this.cardDefaults = next;
+        next.workspace ??= await window.workspaceAPI?.getEffectiveWorkspace?.().catch(() => null);
+        if (this.cardDefaults === next && this.isConnected && this.selectedTodoId) this.render();
+    }
+
     // 切换语言只刷新中心，保留编辑中未保存的表单和正在阅读的对话。
-    private _subscribeLocaleChanges() {
+    private _subscribeSettingChanges() {
         if (this._settingUnsubscribe) return;
         const unsubscribe = (window as any).settingAPI?.onSettingChanged?.((setting: any) => {
             if (!this.isConnected) return;
+            void this.updateCardDefaults(setting);
             if (resolveRendererLocale(setting) === this._locale) return;
             this._applyLocaleSetting(setting);
             this.render(true);
@@ -691,14 +710,22 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         document.head.appendChild(s);
     }
 
-    render(localeChanged = false, focusId = document.activeElement?.id) {
+    render(localeChanged = false, focusId = document.activeElement?.id, changedId?: string) {
+        const change = this.planChange;
+        // 定义先于清理结果消失时，仅在用户还停留于待删任务时保留原画面。
+        const deletingId = this.deletingPlan?.id;
+        if (deletingId && this.selectedTodoId === deletingId && !this.globalTodos.some((t) => t.id === deletingId))
+            return;
         if (!this.querySelector('.tm-root')) {
             this.innerHTML = `<div class="tm-root relative flex size-full overflow-hidden">
                 <div class="tm-center size-full @container overflow-hidden">
                     <div class="center flex h-full flex-col pt-5 max-[541px]:pt-3">
-                        <div class="centerbar px-(--margin) border-b border-(--rule)"></div>
+                        <h1 class="centerbar px-(--margin) pb-4 max-[541px]:pb-3 border-b border-(--rule) font-bold tracking-[-0.03em] text-(--text) text-[length:calc(var(--fs-base)*22/13)] max-[541px]:text-[length:var(--fs-xl)] leading-[calc(var(--fs-base)*25/13)]"></h1>
                         <div class="centercontent flex min-h-0 flex-1 @max-[691px]:flex-col">
-                            <nav class="tasklist scroll flex-none w-[clamp(204px,21.5cqw,268px)] pt-2 pb-6 px-2 @max-[911px]:w-[188px] @max-[691px]:w-auto @max-[691px]:px-(--inset) @max-[691px]:py-[7px] border-r border-(--rule) bg-(--linen) scroll-p-3 @max-[691px]:border-r-0 @max-[691px]:border-b"></nav>
+                            <nav class="tasklist flex flex-col flex-none w-[clamp(204px,21.5cqw,268px)] @max-[911px]:w-[188px] @max-[691px]:w-auto border-r border-(--rule) bg-(--linen) @max-[691px]:border-r-0 @max-[691px]:border-b">
+                                <div class="planbar flex shrink-0 items-center gap-1 min-h-[54px] px-2 @max-[691px]:px-(--inset) @max-[691px]:min-h-[52px]"></div>
+                                <div class="scroll min-h-0 flex-1 pb-6 px-2 scroll-p-3 @max-[691px]:hidden"></div>
+                            </nav>
                             <div class="mainpane @container relative flex min-h-0 min-w-0 flex-1 flex-col">
                                 <div class="scroll min-h-0 flex-1" id="page"></div>
                             </div>
@@ -706,7 +733,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
                     </div>
                 </div>
                 <div id="tm-right" class="absolute inset-0 grid grid-cols-1 grid-rows-1 place-items-center z-5 bg-[#16181746] py-[2vh] px-[3vw]" role="dialog" aria-modal="true" aria-labelledby="tm-panel-title" hidden>
-                    <div class="tm-editor [&_.ico]:size-4 [&_.ico]:inline-block w-[min(590px,100%)] shadow-[0_16px_62px_#0002] flex flex-col min-h-0 max-h-full bg-(--tm-surface) rounded-2xl border border-(--tm-border) overflow-hidden">
+                    <div class="tm-editor [&_.ico]:size-4 [&_.ico]:inline-block w-[min(720px,100%)] shadow-[0_16px_62px_#0002] flex flex-col min-h-0 max-h-full bg-(--tm-surface) rounded-2xl border border-(--tm-border) overflow-hidden">
                         <div id="tm-detail-scroll" class="tm-detail-scroll min-h-0 overflow-y-auto"></div>
                         <div id="tm-quick" class="min-h-0 flex flex-col has-[task-view]:h-[min(480px,72vh)]" hidden></div>
                         <div id="tm-detail-footer" class="empty:hidden flex shrink-0 items-center justify-end gap-[9px] border-t border-(--tm-border) px-5 py-[15px]"></div>
@@ -726,15 +753,17 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             void this._eventsReady.then(() => this.isConnected && this._t === t && this.render());
         }
         const plans = this.plans();
-        const selected =
-            this.tab === 'mine' ? (plans.find((p) => p.id === this.selectedTodoId) ?? plans[0]) : undefined;
+        const run = this.reading && this.runs.find((r) => r.id === this.reading?.id);
+        const owner = run && plans.find((plan) => plan.runs.includes(run));
+        const selected = owner ?? plans.find((p) => p.id === this.selectedTodoId) ?? plans[0];
         // Removing the last retained run may remove its source as well. Never carry its selection to another plan.
-        if (this.tab === 'mine' && this.selectedTodoId !== (selected?.id ?? null)) {
+        if (this.selectedTodoId !== (selected?.id ?? null)) {
             this.selectedTodoId = selected?.id ?? null;
-            this.list = new ExecutionList();
+            // 阅读中换组时保留筛选，返回时按执行记录定位，旧列表的滚动位置已不适用。
+            if (owner && this.reading) this.reading.scroll = undefined;
+            else this.list = new ExecutionList();
             this.folded = this.expanded = false;
         }
-        const run = this.reading && this.runs.find((r) => r.id === this.reading?.id);
         const previousCount = this.reading?.ids.length;
         if (this.reading) {
             const live = new Set(this.runs.map((r) => r.id));
@@ -747,35 +776,38 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         const renderPage = () => {
             if (run)
                 return `<section class="reader relative isolate flex flex-col h-full min-h-[280px] pb-4" data-current-run="${escapeHtml(run.id)}">
-                <div class="turnbar flex flex-none items-center min-h-10 gap-3 mx-(--inset) border-b border-(--rule)">${this.turnButtons(run)}</div>
+                <div class="turnbar flex flex-none flex-wrap items-center justify-end min-h-10 gap-x-2 py-1 mx-(--inset) border-b border-(--rule)">${this.turnButtons(run)}</div>
                 <div class="thread-area relative flex flex-col min-h-0 flex-1"></div></section>`;
             if (selected) return this.renderPlan(selected);
-            const content =
-                this.tab === 'templates'
-                    ? this.renderTemplates()
-                    : this.historyError
-                      ? this.history()
-                      : `<div class="empty">${escapeHtml(t('center.none'))}</div>`;
+            const content = this.historyError
+                ? this.history()
+                : `<div class="empty">${escapeHtml(t('center.none'))}</div>`;
             return `<div class="homebody px-(--margin) pt-[18px] pb-6">${content}</div>`;
         };
-        const createButton =
-            'btn border-0 fs-md font-[450] rounded-lg px-[9px] min-h-[35px] gap-1.5 [&_.ico]:text-(--quiet) @max-[691px]:min-h-[30px] @max-[501px]:gap-1 @max-[501px]:px-1 @max-[356px]:[&_.ico]:hidden';
-        root.querySelector('.centerbar')!.innerHTML = `
-                <h1 class="font-bold tracking-[-0.03em] text-(--text) text-[length:calc(var(--fs-base)*22/13)] max-[541px]:text-[length:var(--fs-xl)] leading-[calc(var(--fs-base)*25/13)]">${escapeHtml(t('app.name'))}</h1>
-                <div class="centerline mt-3.5 @max-[691px]:mt-[9px] @max-[501px]:mt-1.5 flex flex-wrap items-center justify-between gap-2 pb-2">
-                    <nav class="centertabs flex items-center gap-7 @max-[691px]:gap-5 max-[541px]:gap-[15px]! @max-[571px]:text-[length:var(--fs-md)]">
-                        ${['mine', 'templates'].map((k) => `<button class="relative font-normal aria-[current=page]:font-[550] aria-[current=page]:text-(--ink) whitespace-nowrap text-(--quiet) px-0 py-1.5 min-h-[35px] @max-[691px]:min-h-[30px] border-0 rounded-none" data-tab="${k}" ${this.tab === k ? 'aria-current="page"' : ''}>${escapeHtml(t('center.' + k))}</button>`).join('')}
-                    </nav>
-                    <div class="create ml-auto flex flex-wrap items-center gap-2.5 @max-[691px]:gap-1 @max-[501px]:gap-[3px] max-[760px]:gap-0.5!">
-                        <button class="${createButton}" id="tm-quick-add-btn" data-action="quick">${icon('sparkle')}${escapeHtml(t('renderer.todo.quickAdd'))}</button>
-                        <button class="${createButton}" id="tm-create-btn" data-action="create">${icon('add')}${escapeHtml(t('renderer.todo.common.create'))}</button>
-                    </div>
-                </div>`;
+        root.querySelector('.centerbar')!.textContent = t('app.name');
         const nav = root.querySelector<HTMLElement>('.tasklist')!;
-        const navScroll = nav.scrollTop;
-        nav.hidden = !selected;
-        nav.innerHTML = selected ? this.renderPlans(plans, selected) : '';
-        nav.scrollTop = navScroll;
+        if (
+            change &&
+            selected?.id === change.id &&
+            selected.todo &&
+            (selected.todo.enabled !== false) === change.enabled
+        ) {
+            this.collapsed[change.enabled ? 'enabled' : 'disabled'] = false;
+            changedId = change.id;
+            this.planChange = undefined;
+        }
+        const markup = this.renderPlans(plans, selected);
+        // 工具栏不参与分组滚动，任务广播也不应重建正在使用的新建按钮和排序控件。
+        const toolbarChanged = markup.toolbar !== this.planMarkup.toolbar;
+        if (toolbarChanged) nav.querySelector('.planbar')!.innerHTML = markup.toolbar;
+        if (toolbarChanged || markup.options !== this.planMarkup.options) {
+            nav.querySelector('#chosen-task')!.innerHTML = markup.options;
+        }
+        // 同一操作的定义和执行广播可能接连到达，保留正在移动的行及其焦点。
+        if (markup.rows !== this.planMarkup.rows) {
+            updatePlanList(nav.querySelector<HTMLElement>('.scroll')!, markup.rows, changedId);
+        }
+        this.planMarkup = markup;
         nav.onmouseover = (event) => {
             const item = (event.target as Element).closest<HTMLElement>('.taskentry');
             if (!item) return;
@@ -804,9 +836,6 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         }
         const scroll = content.scrollTop;
         content.innerHTML = renderPage();
-        const prompt = root.querySelector<HTMLElement>('.prompt p');
-        const more = root.querySelector<HTMLButtonElement>('[data-action=more]');
-        if (prompt && more) more.hidden = !this.expanded && prompt.scrollHeight <= prompt.clientHeight + 1;
         if (run) this.mountConversation(run);
         this.bindHistory();
         content.scrollTop = scroll;
@@ -817,16 +846,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
     }
 
     private setTodos(todos: (GlobalTodo | Pick<GlobalTodo, 'id' | 'title'>)[]) {
-        // 移除触发器后，历史仍按待办名称分组。删除通知早于归档刷新，暂留当前选中的名称。
-        const id = this.selectedTodoId;
-        const previous = id && this.todoTitles.get(id);
-        this.todoTitles.clear();
-        this.globalTodos = [];
-        for (const todo of todos) {
-            this.todoTitles.set(todo.id, todo.title);
-            if ('trigger' in todo && isScheduledTodo(todo)) this.globalTodos.push(todo);
-        }
-        if (id && previous && !this.todoTitles.has(id)) this.archivedTitles.set(id, previous);
+        this.globalTodos = todos.filter((todo): todo is GlobalTodo => 'trigger' in todo && isScheduledTodo(todo));
     }
 
     private async loadData(onlyRuns = false) {
@@ -842,7 +862,6 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             // 暂时读不到索引不代表当前期次已删除，保留挂载的对话及输入。
             if (!this.historyError) {
                 this.runs = snapshot.runs ?? [];
-                this.archivedTitles = new Map(Object.entries(snapshot.archivedTitles ?? {}));
                 this.unavailable = new Set(snapshot.unavailable);
                 this.builtIn = !!snapshot.memory;
             }
@@ -878,38 +897,27 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         this.render();
     }
 
-    private select(id: string | null, tab = 'mine') {
+    private select(id: string | null, removedId?: string) {
         this.action = {};
+        this.planChange = undefined;
         this.savePosition();
         this.reading = undefined;
         this.list = new ExecutionList();
-        this.tab = tab;
         this.selectedTodoId = id;
         this.folded = this.expanded = false;
         const page = this.querySelector('#page');
         if (page) page.scrollTop = 0;
-        if (this.updates) this.render();
+        if (this.updates) this.render(false, undefined, removedId);
     }
 
     private async activate(button: HTMLButtonElement) {
-        const { tab, id, action, tplId, group } = button.dataset;
+        const { id, action, group } = button.dataset;
         if (group) {
             this.collapsed[group] = !this.collapsed[group];
             return this.render(false, button.id);
         }
-        if (tab) return this.select(this.selectedTodoId, tab);
         if (id) return this.select(id);
         const todo = this.globalTodos.find((t) => t.id === this.selectedTodoId);
-        if (tplId) {
-            const tpl = TODO_TEMPLATES.find((t) => t.id === tplId);
-            if (tpl)
-                await this._enterEditModeFromTemplate(
-                    tpl,
-                    this._t(`template.${tpl.id}.title`),
-                    this._t(`template.${tpl.id}.content`)
-                );
-            return;
-        }
         switch (action) {
             default:
                 return this.handleHistory(action ?? '', button, todo);
@@ -921,10 +929,8 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
                 if (state) this.openRun(state.ids[state.ids.indexOf(state.id) + (action === 'prev' ? -1 : 1)]);
                 return;
             }
-            case 'quick':
-                return this.openCreation();
             case 'create':
-                return this._enterEditMode(null, 'cron');
+                return this.showChoices();
             case 'edit':
                 if (todo) return this._enterEditMode(todo);
                 break;
@@ -932,10 +938,14 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
                 if (todo) return this._confirmDelete(todo);
                 break;
             case 'toggle':
-                if (todo) {
-                    await window.applicationAPI.call('updateGlobalTodo', todo.id, { enabled: todo.enabled === false });
-                    await this.loadData();
-                    this.querySelector<HTMLElement>('.taskentry[aria-current]')?.scrollIntoView?.({ block: 'nearest' });
+                if (todo && !this.planChange && todo.id !== this.deletingPlan?.id) {
+                    const change = (this.planChange = { id: todo.id, enabled: todo.enabled === false });
+                    try {
+                        await window.applicationAPI.call('updateGlobalTodo', todo.id, { enabled: change.enabled });
+                        if (this.planChange === change) await this.loadData();
+                    } finally {
+                        if (this.planChange === change) this.planChange = undefined;
+                    }
                 }
                 break;
             case 'fold':
@@ -950,26 +960,111 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         }
     }
 
-    private openCreation() {
+    private showChoices(focus = 'quick') {
+        const t = (key: string) => escapeHtml(this._t(key));
+        const choices = [
+            ['quick', 'sparkle', 'renderer.todo.quickAdd', 'renderer.todo.quickAddPromptText'],
+            ['templates', 'prompt-lines', 'center.templates', 'renderer.todo.templatesTitle'],
+            ['manual', 'pen', 'center.manual', 'center.manualHint']
+        ];
         this.setEditing(true);
-        this.renderEditor(this._t('renderer.todo.quickAdd'), '', '');
-        return openCreation(
-            this.querySelector<HTMLElement>('#tm-quick')!,
-            this._t('renderer.todo.quickAddPromptText'),
-            () => this.feedback('failed')
+        this.creationBack = null;
+        const cards = choices.map(
+            ([id, glyph, title, hint]) => `
+            <button data-create="${id}" class="flex flex-col min-w-0 text-left rounded-xl border border-(--rule) hover:border-(--accent-border) hover:bg-(--linen) max-[661px]:grid max-[661px]:grid-cols-[auto_1fr_auto] max-[661px]:items-center max-[661px]:p-3 max-[661px]:gap-x-3">
+                <span class="grid place-items-center size-9 rounded-xl bg-(--accent-tint) text-(--accent) mx-4 mt-4 mb-3 max-[661px]:m-0 max-[661px]:row-span-2">${icon(glyph)}</span>
+                <strong class="font-semibold fs-lg mx-4 text-(--ink) max-[661px]:m-0">${t(title)}</strong>
+                <span class="flex-1 mx-4 mt-1 mb-4 text-(--quiet) max-[661px]:m-0 max-[661px]:col-start-2">${t(hint)}</span>
+                <span class="flex items-center justify-between w-full border-t border-(--hairline) px-4 py-3 text-(--accent) font-medium max-[661px]:col-start-3 max-[661px]:row-start-1 max-[661px]:row-span-2 max-[661px]:border-0 max-[661px]:p-0">
+                    <span class="max-[661px]:hidden">${t('center.start.' + id)}</span>${icon('right')}
+                </span>
+            </button>`
         );
+        this.renderEditor(
+            this._t('renderer.todo.edit.newTitle'),
+            `<div class="tm-choices grid grid-cols-3 gap-3 p-5 max-[661px]:grid-cols-1 max-[661px]:p-3">${cards.join('')}</div>`,
+            ''
+        );
+        for (const button of this.querySelectorAll<HTMLButtonElement>('[data-create]')) {
+            button.onclick = () => {
+                if (button.dataset.create === 'quick') return this.openCreation();
+                if (button.dataset.create === 'templates') return this.showTemplates();
+                this.creationBack = () => this.showChoices('manual');
+                void this._enterEditMode(null, 'cron').catch(() => this.feedback('failed'));
+            };
+            if (button.dataset.create === focus) button.focus();
+        }
     }
 
-    private closeEditor() {
+    private showTemplates(category = 'all', scroll = 0, focus?: string) {
+        this.action = {};
+        const t = (key: string) => escapeHtml(this._t(key));
+        const filters = ['all', ...TEMPLATE_CATEGORIES].map(
+            (key) =>
+                `<button data-category="${key}" class="px-3 py-1 rounded-lg text-(--quiet) hover:bg-(--hover) aria-pressed:bg-(--accent-tint) aria-pressed:text-(--accent)">${t('center.category.' + key)}</button>`
+        );
+        const rows = TODO_TEMPLATES.map(
+            ({ id, category }) => `
+            <button data-tpl-id="${id}" data-kind="${category}" class="flex items-center w-full gap-4 text-left border-b border-(--hairline) last:border-b-0 px-3 py-3.5 hover:bg-(--linen)">
+                <span class="flex-1"><strong class="block font-semibold text-(--ink)">${t('template.' + id + '.title')}</strong>
+                <small class="block mt-1 fs-md text-(--quiet)">${t('template.' + id + '.description')}</small></span>
+                <span class="shrink-0 rounded-lg px-3 py-1.5 text-(--accent) bg-(--accent-tint)">${t('center.apply')}</span>
+            </button>`
+        );
+        this.creationBack = () => this.showChoices('templates');
+        this.renderEditor(
+            this._t('center.templates'),
+            `
+            <div class="flex flex-wrap gap-1 px-4 py-3 border-b border-(--rule)">${filters.join('')}</div>
+            <div class="tm-templates overflow-y-auto min-h-0 px-3">${rows.join('')}</div>`,
+            ''
+        );
+        const list = this.querySelector<HTMLElement>('.tm-templates')!;
+        const buttons = this.querySelectorAll<HTMLButtonElement>('[data-category]');
+        function filter(key: string, top = 0) {
+            category = key;
+            for (const item of buttons) item.setAttribute('aria-pressed', String(item.dataset.category === key));
+            for (const row of list.querySelectorAll<HTMLElement>('button'))
+                row.hidden = key !== 'all' && row.dataset.kind !== key;
+            list.scrollTop = top;
+        }
+        filter(category, scroll);
+        for (const button of buttons) button.onclick = () => filter(button.dataset.category!);
+        list.onclick = (event) => {
+            const id = (event.target as Element).closest('button')?.dataset.tplId;
+            const tpl = TODO_TEMPLATES.find((item) => item.id === id);
+            if (!tpl) return;
+            const top = list.scrollTop;
+            this.creationBack = () => this.showTemplates(category, top, id);
+            void this._enterEditModeFromTemplate(tpl).catch(() => this.feedback('failed'));
+        };
+        this.querySelector<HTMLElement>(focus ? `[data-tpl-id="${focus}"]` : '[data-category=all]')?.focus({
+            preventScroll: true
+        });
+    }
+
+    private openCreation() {
+        this.action = {};
+        this.setEditing(true);
+        this.creationBack = () => this.showChoices('quick');
+        const title = this._t('renderer.todo.quickAdd');
+        this.renderEditor(title, '', '');
+        const draft = this.appText('renderer.automation.createDraft');
+        openCreation(this.querySelector<HTMLElement>('#tm-quick')!, title, draft, () => this.feedback('failed'));
+    }
+
+    private closeEditor(back = false) {
+        const previous = this.creationBack;
+        this.creationBack = undefined;
         this.action = {};
         this.disposeEditor();
         const quick = this.querySelector<HTMLElement>('#tm-quick')!;
-        const wasQuick = !quick.hidden;
-        if (wasQuick) discardCreation(quick);
+        if (!quick.hidden) discardCreation(quick);
+        if (back && previous) return previous();
         this.setEditing(false);
         this.querySelector('#tm-detail-scroll')!.replaceChildren();
         this.querySelector('#tm-detail-footer')!.replaceChildren();
-        this.querySelector<HTMLElement>(wasQuick ? '#tm-quick-add-btn' : '[data-action=edit]')?.focus({
+        this.querySelector<HTMLElement>(previous === undefined ? '[data-action=edit]' : '#tm-create-btn')?.focus({
             preventScroll: true
         });
     }
@@ -1006,37 +1101,26 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         const sources = new Map<string, ExecutionSource>(
             groups.map((todo) => [todo.id, { id: todo.id, title: todo.title, todo, runs: [] }])
         );
-        // 归档按执行记录的顺序出现。没有来源名称的记录仅在展示时合并到末尾，保留原 ID。
-        const legacy: Run[] = [];
+        // 无现存计划的执行只在展示时汇总，标读和删除仍使用记录原有的 automationId。
+        const archived: Run[] = [];
         for (const run of this.runs) {
-            const id = run.automationId;
-            let source = sources.get(id);
-            if (!source) {
-                const title = this.todoTitles.get(id) ?? this.archivedTitles.get(id);
-                if (!title || id === LEGACY_AUTOMATION_ID) {
-                    legacy.push(run);
-                    continue;
-                }
-                source = { id, title, runs: [] };
-                sources.set(id, source);
-            }
-            source.runs.push(run);
+            // 切换任务后仍等清理结果，只暂缓展示本次勾选删除的记录。
+            if (this.deletingPlan?.runIds.has(run.id) && !sources.has(run.automationId)) continue;
+            (sources.get(run.automationId)?.runs ?? archived).push(run);
         }
-        if (legacy.length) {
+        if (archived.length) {
             sources.set(LEGACY_AUTOMATION_ID, {
                 id: LEGACY_AUTOMATION_ID,
                 title: this._t('center.legacy'),
-                runs: legacy
+                runs: archived
             });
         }
         return [...sources.values()];
     }
 
     private schedule(todo: GlobalTodo) {
-        if (todo.id === 'memory-review') return this._t('center.builtin');
-        const summary = getTriggerSummary(todo, this._t, this._cachedEvents);
-        if (todo.trigger?.type === 'event' || (todo.trigger?.type === 'cron' && !todo.trigger.timezone)) return summary;
-        return summary.replace(' (' + getSystemTimezone() + ')', '');
+        if (todo.id === 'memory-review') return this._t('center.memoryTrigger');
+        return getTriggerSummary(todo, this._t, this._cachedEvents);
     }
 
     private feedback(key: string, params?: Record<string, string | number>) {
@@ -1046,7 +1130,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         void window.notificationAPI?.sendNotification(type, source, escapeHtml(this._t('center.' + key, params)), '');
     }
 
-    private renderPlans(plans: ExecutionSource[], selected: ExecutionSource) {
+    private renderPlans(plans: ExecutionSource[], selected?: ExecutionSource) {
         const t = this._t;
         const groups: Record<string, ExecutionSource[]> = { enabled: [], disabled: [], builtin: [], archive: [] };
         const titles = new Map<string, number>();
@@ -1057,26 +1141,20 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             titles.set(p.title, (titles.get(p.title) ?? 0) + 1);
         }
         const entry = (p: ExecutionSource) => {
-            const current = p.id === selected.id;
+            const current = p.id === selected?.id;
             const title = escapeHtml(p.title);
             const id = escapeHtml(p.id);
-            const info = escapeHtml(
-                p.todo
-                    ? this.schedule(p.todo)
-                    : p.id === LEGACY_AUTOMATION_ID
-                      ? t('center.runs') + ' (' + p.runs.length + ')'
-                      : t('center.removedPlan')
-            );
+            const info = escapeHtml(p.todo ? this.schedule(p.todo) : t('center.noAutoTrigger'));
             const count = p.runs.filter((r) => r.unread).length;
             const unread = count ? escapeHtml(this.appText('renderer.sidebar.groupUnreadCount', { count })) : '';
             const optionInfo = p.todo && titles.get(p.title)! > 1 ? ' · ' + info : '';
             const option = `<option value="${id}" ${current ? 'selected' : ''}>${title}${unread ? ' ' + unread : ''}${optionInfo}</option>`;
             const trigger = p.todo?.trigger;
             const kind = trigger?.type;
-            const button = `<button class="taskentry col-span-full flex w-full items-start text-left justify-start py-1.5 px-2 gap-1.5 rounded-lg" data-id="${id}" data-title="${title} · ${info}" ${current ? 'aria-current="true"' : ''}>
+            const button = `<button class="taskentry col-span-full flex w-full items-start text-left justify-start py-1 px-2 gap-1.5 rounded-lg" id="tm-plan-${id}" data-id="${id}" data-title="${title} · ${info}" ${current ? 'aria-current="true"' : ''}>
                 <span class="shrink-0 grid place-items-center h-[1.45em] text-(--quiet) [&_.ico]:text-[length:var(--glyph)]">${icon(!p.todo ? 'clockline' : kind === 'cron' ? 'repeat' : kind === 'event' ? 'trigger' : kind === 'scheduled' ? 'clockline' : 'padlock')}</span>
-                <span class="min-w-0 flex-1"><span class="flex items-baseline gap-1.5"><strong class="truncate font-normal">${title}</strong>${count ? `<small class="unread-num sb-group-badge max-w-[75%]!">${unread}</small>` : ''}</span>
-                <small class="entry-info block truncate text-(--quiet) font-normal fs-sm mt-0.5 tabular-nums leading-[1.4]">${info}${renderAdvancedCron(trigger)}</small></span></button>`;
+                <span class="min-w-0 flex-1"><span class="flex items-baseline gap-1.5"><strong class="truncate font-normal fs-base">${title}</strong>${count ? `<small class="unread-num sb-group-badge max-w-[75%]!">${unread}</small>` : ''}</span>
+                <small class="entry-info block truncate text-(--quiet) font-normal fs-xs mt-0.5 tabular-nums leading-[1.4]">${info}${renderAdvancedCron(trigger)}</small></span></button>`;
             return { option, button };
         };
         const options: string[] = [];
@@ -1087,7 +1165,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             const items = members.map(entry);
             options.push(`<optgroup label="${title}">${items.map((item) => item.option).join('')}</optgroup>`);
             const open = !this.collapsed[key];
-            sections.push(`<section class="col-span-full @min-[691px]:first-of-type:contents @max-[691px]:hidden [&+section]:mt-3">
+            sections.push(`<section class="[&+section]:mt-3" data-plan-group="${key}">
                 <h3 class="mb-1 text-(--quiet)">
                     <button id="group-${key}" data-group="${key}" aria-expanded="${open}" class="w-full min-h-7 px-2 justify-start border-0 whitespace-nowrap fs-sm font-normal">
                         ${title}<span class="tabular-nums">${items.length}</span>
@@ -1098,11 +1176,21 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         }
         const sort = escapeHtml(t('center.sort'));
         const order = escapeHtml(t(this.recentFirst ? 'center.recent' : 'center.created'));
-        return `<div class="grid grid-cols-[auto_minmax(0,1fr)] @max-[691px]:grid-cols-[minmax(0,1fr)_auto]"><label class="row-start-1 col-start-2 relative justify-self-end flex min-w-0 max-w-full items-center gap-1 h-7 px-2 rounded-md fs-sm text-(--quiet) hover:bg-(--hover) has-focus-visible:outline [&_.ico]:text-[length:var(--glyph)] @max-[911px]:[&>span]:hidden" title="${sort} · ${order}">
-            ${icon('sort')}<span class="truncate">${order}</span>
-            <select id="plan-sort" aria-label="${sort}" class="absolute inset-0 opacity-0 size-full cursor-pointer"><option value="created" ${this.recentFirst ? '' : 'selected'}>${escapeHtml(t('center.created'))}</option><option value="recent" ${this.recentFirst ? 'selected' : ''}>${escapeHtml(t('center.recent'))}</option></select></label>
-            <div class="taskselector hidden @max-[691px]:flex items-center gap-3 text-(--quiet)"><label for="chosen-task">${escapeHtml(t('center.switch'))}</label>
-            <select id="chosen-task" class="min-w-0 flex-1 min-h-[30px] max-w-[285px] px-[9px] rounded-lg text-(--ink) cursor-pointer">${options.join('')}</select></div>${sections.join('')}</div>`;
+        const heading = escapeHtml(t('center.taskList'));
+        const create = escapeHtml(t('renderer.todo.edit.newTitle'));
+        const toolbar = `<h2 class="min-w-0 flex-1 truncate pl-2" title="${heading}" ${selected ? 'hidden' : ''}>${heading}</h2>
+            <div class="taskselector hidden min-w-0 flex-1 @max-[691px]:flex items-center gap-3 text-(--quiet)" ${selected ? '' : 'hidden'}>
+                <label class="@max-[541px]:sr-only" for="chosen-task">${escapeHtml(t('center.switch'))}</label>
+                <select id="chosen-task" class="min-w-0 flex-1 min-h-[30px] max-w-[285px] px-[9px] rounded-lg text-(--ink) cursor-pointer"></select>
+            </div>
+            <label class="relative flex items-center justify-center gap-1 min-h-[34px] mr-auto @min-[691px]:ml-2" title="${sort} · ${order}" ${selected ? '' : 'hidden'}>
+                ${icon('sort')}<span class="truncate leading-tight @max-[691px]:hidden">${order}</span>
+                <select id="plan-sort" aria-label="${sort}" class="absolute inset-0 opacity-0 size-full cursor-pointer"><option value="created" ${this.recentFirst ? '' : 'selected'}>${escapeHtml(t('center.created'))}</option><option value="recent" ${this.recentFirst ? 'selected' : ''}>${escapeHtml(t('center.recent'))}</option></select>
+            </label>
+            <button id="tm-create-btn" data-action="create" aria-haspopup="dialog" aria-label="${create}" title="${create}" class="shrink-0 min-h-[34px] rounded-lg border-0 gap-[7px] font-semibold">
+                <i class="fa-solid fa-plus fs-sm" aria-hidden="true"></i><span class="truncate">${escapeHtml(t('center.newTask'))}</span>
+            </button>`;
+        return { toolbar, options: options.join(''), rows: `<div class="grid grid-cols-1">${sections.join('')}</div>` };
     }
 
     private renderPlan(source: ExecutionSource) {
@@ -1116,19 +1204,24 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             </header>
             <div class="detailbody px-(--inset) pt-2.5 pb-6">${config}${this.history(source)}</div></section>`;
         if (!todo)
-            return panel(`<small>${label(source.id === LEGACY_AUTOMATION_ID ? 'archive' : 'removedPlan')}</small>`);
+            return panel(
+                '',
+                `<aside class="flex items-center gap-3.5 bg-(--linen) border border-(--rule) rounded-xl px-4 py-3.5 mb-2">
+                    <span class="grid place-items-center flex-none size-10 rounded-xl bg-(--accent-tint) text-(--accent) text-[21px] @max-[446px]:hidden">${icon('folder')}</span>
+                    <div><strong class="font-semibold text-(--text)">${label('legacyTitle')}</strong>
+                    <p class="mt-0.5 text-(--quiet)">${label('legacyBody')}</p></div>
+                </aside>`
+            );
         const enabled = todo.enabled !== false;
         const locked = todo.id === 'memory-review';
         const schedule = this.schedule(todo);
-        const space = getWorkspaceDisplayName(todo.workspace, t);
-        const next = this._computeNextTrigger(todo);
-        const when = !enabled
-            ? t('center.disabledHint')
-            : todo.trigger?.type === 'event'
-              ? t('center.wait')
-              : next
-                ? t('center.next', { time: next })
-                : '';
+        const defaultSpace = (!todo.workspace || todo.workspace.type === 'default') && this.cardDefaults?.workspace;
+        const defaultModel = !todo.model && this.cardDefaults?.model;
+        const space = defaultSpace || getWorkspaceDisplayName(todo.workspace, t);
+        const model = defaultModel || this._getModelLabel(todo.model || '');
+        const tag = this.appText('config.model.option.default');
+        const suffix = this._locale?.startsWith('zh') ? `（${tag}）` : `\u00a0(${tag})`;
+        const paused = t('center.disabledHint');
         const deleteTask = escapeHtml(this.appText('renderer.sidebar.deleteTask'));
         const layout =
             'grid grid-cols-3 gap-x-8 gap-y-4 px-[18px] @max-[711px]:gap-x-5 @max-[711px]:gap-y-3.5 @max-[711px]:px-3.5 @max-[421px]:px-3';
@@ -1139,54 +1232,43 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
                 key === 'event' || key === 'time'
                     ? 'text-balance fs-lg font-semibold tabular-nums @min-[651px]:mt-0.5'
                     : 'truncate';
-            // 从左侧省略路径时，隔离路径本身的书写方向，避免开头的斜杠被移到末尾。
-            const content = key === 'space' ? `<bdi dir="ltr">${text}</bdi>` : text;
+            const inherited = (key === 'space' && defaultSpace) || (key === 'model' && defaultModel);
+            const valueHtml = `<span class="value ${style}" title="${text}">${text}${key === 'time' ? renderAdvancedCron(todo.trigger) : ''}</span>`;
             return `<div class="field flex min-w-0 gap-[9px] @max-[711px]:gap-1.5" data-field="${key}">
                 <span class="${keyline}">${icon(glyph)}${escapeHtml(t(name))}</span>
-                <span class="value ${style}" title="${text}">${content}${key === 'time' ? renderAdvancedCron(todo.trigger) : ''}</span>
-                ${note ? `<small class="fs-sm tabular-nums text-(--quiet)" id="tm-detail-next-run">${escapeHtml(note)}</small>` : ''}</div>`;
+                ${inherited ? `<span class="flex flex-1 min-w-0 items-center">${valueHtml}<small class="shrink-0 max-w-[75%]! truncate fs-sm text-(--quiet)" title="${escapeHtml(tag)}">${escapeHtml(suffix)}</small></span>` : valueHtml}
+                ${
+                    note
+                        ? `<small class="grid max-w-full fs-sm tabular-nums text-(--quiet)">
+                    <span id="tm-detail-next-run">${escapeHtml(enabled ? note : paused)}</span>
+                    <span class="invisible" aria-hidden="true">${escapeHtml(enabled ? paused : note)}</span>
+                </small>`
+                        : ''
+                }</div>`;
         };
         const actions = locked
             ? `<small>${label('readOnly')}</small>`
             : `<div class="task-actions flex flex-none items-center gap-2.5 @max-[651px]:gap-[5px] @max-[356px]:gap-0.5">
-            <button class="task-switch group text-(--quiet) gap-[7px] @max-[356px]:gap-1 @max-[311px]:gap-0 @max-[311px]:text-[0px]" role="switch" aria-checked="${enabled}" data-action="toggle"><span class="toggle relative h-4 w-7 flex-none rounded-full bg-[#a5abb2] group-aria-checked:bg-(--state-green) group-hover:group-aria-[checked=false]:bg-(--muted)"><i class="absolute top-0.5 left-0.5 size-3 rounded-full bg-white group-aria-checked:translate-x-3 shadow-[0_1px_3px_#0002] transition-transform"></i></span>${label(enabled ? 'enabled' : 'disabled')}</button>
+            <button id="tm-task-switch" class="task-switch group text-(--quiet) gap-[7px] @max-[356px]:gap-1 @max-[311px]:gap-0 @max-[311px]:text-[0px]" role="switch" aria-checked="${enabled}" data-action="toggle"><span class="toggle relative h-4 w-7 flex-none rounded-full"><i class="absolute top-0.5 left-0.5 size-3 rounded-full bg-white group-aria-checked:translate-x-3 shadow-[0_1px_3px_#0002] transition-transform"></i></span>${label(enabled ? 'enabled' : 'disabled')}</button>
             <button class="detail-action drop-task @max-[441px]:w-[30px]" data-action="delete" title="${deleteTask}">${icon('trash')}<span class="@max-[441px]:hidden">${deleteTask}</span></button></div>`;
         return panel(
             actions,
             `<section class="configarea mb-2.5">
             <div class="sectionbar flex items-center justify-between gap-2 min-h-[30px] mb-[7px]"><h2><button data-action="fold" class="configtoggle p-0 gap-[7px] [&_.ico]:text-(--quiet)" aria-expanded="${!this.folded}">${label('config')}${icon(this.folded ? 'right' : 'down')}</button></h2>
-            ${this.folded ? `<span class="muted @max-[421px]:hidden flex-1 truncate ml-1.5 fs-md text-(--muted)">${escapeHtml(schedule + ' · ' + space)}</span>` : ''}
+            ${this.folded ? `<span class="muted @max-[421px]:hidden flex-1 truncate ml-1.5 fs-md text-(--muted)">${escapeHtml(schedule + ' · ' + space + (defaultSpace ? suffix : ''))}</span>` : ''}
             ${locked ? '' : `<button data-action="edit" class="detail-action">${icon('pen')}${escapeHtml(t('renderer.todo.edit.editTitle'))}</button>`}</div>
             ${
                 this.folded
                     ? ''
                     : `<div class="config rounded-xl"><div class="instructions ${layout} @max-[520px]:gap-3 py-3 [&_.keyline]:font-medium @max-[520px]:flex @max-[520px]:flex-col">
-                <div class="prompt min-w-0 @min-[651px]:col-span-2"><div class="${keyline}">${icon('prompt-lines')}${escapeHtml(t('renderer.todo.edit.labelContent'))}</div>
-                <p class="whitespace-pre-wrap leading-[1.8] mt-1.5 @max-[651px]:mt-1 ${this.expanded ? 'full' : 'line-clamp-3'}">${escapeHtml(todo.content)}</p>
-                <button class="link mt-1 -ml-2" data-action="more" hidden>${label(this.expanded ? 'less' : 'full')}</button></div>
-                ${field(todo.trigger?.type === 'event' ? 'event' : 'time', 'plan-clock', 'center.schedule', schedule, when)}</div>
-                <div class="attrs ${layout} py-2.5 bg-(--paper) border-t border-(--rule) rounded-b-[11px]">${field('space', 'folder', 'renderer.todo.edit.labelWorkspace', space)}${field('model', 'cube', 'renderer.todo.edit.labelModel', todo.model || t('renderer.todo.model.globalDefault'))}${field('delivery', 'paper-plane', 'renderer.todo.edit.labelDeliver', todo.deliver?.recipientId || t('center.local'))}</div></div>`
+                <div class="prompt min-w-0 @min-[651px]:col-span-2"><div class="${keyline}">${icon('prompt-lines')}${escapeHtml(t('renderer.todo.edit.labelContent'))}
+                <button class="link ml-auto border-0 py-0" data-action="more" hidden>${label(this.expanded ? 'less' : 'full')}</button></div>
+                <p class="whitespace-pre-wrap leading-[1.8] mt-1.5 @max-[651px]:mt-1 ${this.expanded ? 'full' : 'line-clamp-2 @min-[520px]:leading-normal @max-[520px]:line-clamp-1'}">${escapeHtml(todo.content)}</p></div>
+                ${field(todo.trigger?.type === 'event' ? 'event' : 'time', 'plan-clock', 'center.schedule', schedule, this._nextRunHint(todo))}</div>
+                <div class="attrs ${layout} py-2.5 bg-(--paper) border-t border-(--rule) rounded-b-[11px]">${field('space', 'folder', 'renderer.todo.edit.labelWorkspace', space)}${field('model', 'cube', 'renderer.todo.edit.labelModel', model)}${field('delivery', 'paper-plane', 'renderer.todo.edit.labelDeliver', todo.deliver?.recipientId || t('center.local'))}</div></div>`
             }
             </section>`
         );
-    }
-
-    private renderTemplates() {
-        const cards = TODO_TEMPLATES.map((tpl) => {
-            const title = escapeHtml(this._t(`template.${tpl.id}.title`));
-            const description = escapeHtml(this._t(`template.${tpl.id}.description`));
-            return `<button type="button" class="taskcard items-stretch justify-start gap-[5px] px-3.5 py-3 font-normal rounded-xl flex-col text-left min-h-20 active:scale-[0.98]" data-tpl-id="${escapeHtml(tpl.id)}" title="${description}">
-                <span class="tm-tpl-header flex items-center gap-1.5 font-semibold leading-[1.35]">
-                    <span class="kind inline-grid size-5 place-items-center shrink-0 rounded-[5px] fs-xs ${tpl.triggerType}" aria-hidden="true"><i class="fas ${escapeHtml(tpl.icon)}"></i></span>
-                    ${title}
-                </span>
-                <span class="tm-tpl-desc fs-md line-clamp-2">${description}</span>
-            </button>`;
-        });
-        return `<section class="template">
-            <h2 class="fs-base font-bold tracking-normal mb-3">${escapeHtml(this._t('renderer.todo.templatesTitle'))}</h2>
-            <div class="cardgrid grid gap-2.5 grid-cols-[repeat(auto-fill,minmax(min(100%,220px),1fr))]">${cards.join('')}</div>
-        </section>`;
     }
 
     private history(source?: ExecutionSource) {
@@ -1200,14 +1282,21 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         this.pageObserver?.disconnect();
         const page = this.querySelector<HTMLElement>('#page')!;
         page.onchange = null;
-        if (this.reading || this.tab !== 'mine') return;
+        if (this.reading) return;
         const list = this.list;
         const all = page.querySelector<HTMLInputElement>('#batch-select');
         if (all) all.indeterminate = !!list.selected?.size && list.selected.size < list.matches.length;
         const header = page.querySelector<HTMLElement>('.detailhead');
         const bar = page.querySelector<HTMLElement>('.history-head');
+        const prompt = page.querySelector<HTMLElement>('.prompt p');
+        const more = page.querySelector<HTMLButtonElement>('[data-action=more]');
+        const updatePreview = () => {
+            if (prompt && more) more.hidden = !this.expanded && prompt.scrollHeight <= prompt.clientHeight + 1;
+        };
+        updatePreview();
         if (header && bar && typeof ResizeObserver !== 'undefined') {
             this.layoutObserver = new ResizeObserver(() => {
+                updatePreview();
                 const fixed = page.clientHeight - header.offsetHeight - bar.offsetHeight >= 160;
                 bar.toggleAttribute('data-sticky', fixed);
                 page.style.setProperty('--title-height', header.offsetHeight + 'px');
@@ -1430,11 +1519,14 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         const index = ids.indexOf(run.id);
         const step = (action: string, key: string, glyph: string, disabled: boolean) => {
             const label = escapeHtml(this._t('center.' + key));
-            return `<button class="icon flex-none p-0 size-[30px] text-(--muted)" data-action="${action}" aria-label="${label}" title="${label}" ${disabled ? 'disabled' : ''}>${icon(glyph)}</button>`;
+            return `<button class="min-h-[30px] gap-1 py-0 px-[7px] fs-md text-(--muted) @max-[651px]:px-1" data-action="${action}" ${disabled ? 'disabled' : ''}>${icon(glyph)}${label}</button>`;
         };
-        const back = `<button id="return-to-results" class="return pl-1 pr-1.5 -ml-[5px] whitespace-nowrap" data-action="back">${icon('back')}${escapeHtml(this._t('center.runs'))}</button>`;
-        if (ids.length < 2) return back;
-        return `${back}<div class="turn-options ml-auto -mr-1 flex items-center gap-px">
+        const date = new Date(run.triggeredAt);
+        const triggered = this._t('center.triggeredAt', { time: formatDate(date, this._t) });
+        const header = `<button id="return-to-results" class="return pl-1 pr-1.5 -ml-[5px] mr-auto" data-action="back">${icon('back')}${escapeHtml(this._t('center.runHistory'))}</button>
+            <time class="fs-md text-(--quiet) tabular-nums" datetime="${date.toISOString()}" title="${escapeHtml(date.toLocaleString())}" aria-live="polite">${escapeHtml(triggered)}</time>`;
+        if (ids.length < 2) return header;
+        return `${header}<div class="turn-options -mr-1 flex flex-wrap items-center justify-end gap-px @max-[446px]:w-full">
             ${step('prev', 'previous', 'up', index === 0)}
             ${step('next', 'nextRun', 'down', index === ids.length - 1)}</div>`;
     }
@@ -1507,33 +1599,38 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
 
     private renderEditor(title: string, body: string, submit: string) {
         const cancel = escapeHtml(this._t('renderer.todo.common.cancel'));
+        const choosing = this.creationBack === null;
+        const back = escapeHtml(this._t('center.back'));
         this.querySelector('#tm-detail-scroll')!.innerHTML = `
             <div class="tm-detail-header flex items-center justify-between gap-3 px-5 py-[17px] border-b border-(--tm-border)">
-                <div id="tm-panel-title" class="flex-1 min-w-0 wrap-anywhere text-[length:calc(var(--fs-base)*17/13)] font-semibold text-(--tm-text) leading-[1.35]">${escapeHtml(title)}</div>
+                ${choosing ? `<span class="grid place-items-center size-9 rounded-xl bg-(--accent) text-(--paper)"><i class="fa-solid fa-plus fs-lg" aria-hidden="true"></i></span>` : ''}
+                ${this.creationBack ? `<button id="tm-back" class="grid place-items-center size-7 rounded-lg hover:bg-(--tm-surface-hover)" aria-label="${back}" title="${back}">${icon('back')}</button>` : ''}
+                <div id="tm-panel-title" class="flex-1 min-w-0 wrap-anywhere text-[length:calc(var(--fs-base)*17/13)] font-semibold text-(--tm-text) leading-[1.35]">${escapeHtml(title)}
+                    ${choosing ? `<small class="block mt-1 fs-md font-normal text-(--quiet)">${escapeHtml(this._t('center.choose'))}</small>` : ''}
+                </div>
                 <button class="tm-detail-close size-7 flex-none grid place-items-center rounded-lg text-(--tm-text-muted) fs-lg hover:bg-(--tm-surface-hover) hover:text-(--tm-text-secondary)" id="tm-edit-cancel-top" title="${cancel}" aria-label="${cancel}"><i class="fas fa-xmark"></i></button>
             </div>${body}`;
         this.querySelector('#tm-detail-footer')!.innerHTML =
             submit && `<button class="${BUTTON}" id="tm-edit-cancel">${cancel}</button>${submit}`;
+        this.querySelector('#tm-back')?.addEventListener('click', () => this.closeEditor(true));
         for (const button of this.querySelectorAll<HTMLElement>('#tm-edit-cancel-top, #tm-edit-cancel'))
             button.onclick = () => this.closeEditor();
     }
 
-    private async _enterEditModeFromTemplate(
-        tpl: Omit<TodoTemplate, 'id' | 'icon' | 'defaultPriority'>,
-        title: string,
-        content: string
-    ) {
+    private async _enterEditModeFromTemplate(tpl: TodoTemplate) {
         // 构造一个预填充的伪 todo 用于初始化表单，但 _saveEdit 传入 null 表示创建
         const prefilledTodo: GlobalTodo = {
             id: '__tpl__',
-            title,
-            content,
+            title: this._t(`template.${tpl.id}.title`),
+            content: this._t(`template.${tpl.id}.content`),
             priority: 'medium',
             created_at: new Date().toISOString(),
             updated_at: new Date().toISOString()
         };
 
-        if (tpl.triggerType === 'cron' && tpl.defaultCronMode) {
+        if (tpl.triggerType === 'cron' && tpl.cronExpression) {
+            prefilledTodo.trigger = { type: 'cron', cronExpression: tpl.cronExpression, timezone: getSystemTimezone() };
+        } else if (tpl.triggerType === 'cron' && tpl.defaultCronMode) {
             const localH = tpl.defaultLocalHour ?? 9;
             const localM = tpl.defaultLocalMinute ?? 0;
             const dows = tpl.defaultDows ?? [];
@@ -1542,7 +1639,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             prefilledTodo.trigger = {
                 type: 'cron',
                 cronExpression: cronExpr,
-                // 模板频率均可映射为结构化规则：预填 recurrence 让新建落在可视化周期 tab，
+                // 固定时间模板可映射为结构化规则：预填 recurrence 让新建落在可视化周期 tab，
                 // 保存后任务直接以新形态存储，而不是裸表达式。
                 recurrence: parseLegacyCronRecurrence(cronExpr),
                 timezone: getSystemTimezone()
@@ -1570,27 +1667,28 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
     }
 
     /** 与计划使用相同时区。未指定时区的旧 cron 仍按 UTC 调度、按本地时间显示。 */
-    private _computeNextTrigger(todo: GlobalTodo): string | null {
+    private _nextRunHint(todo: GlobalTodo): string {
         const trigger = todo.trigger;
-        if (!trigger || trigger.type === 'event') return null;
-        if (todo.enabled === false) return this._t('renderer.todo.frequency.nextRunDisabled');
+        if (!trigger) return '';
+        if (trigger.type === 'event') return this._t('center.wait');
+        const timezone = trigger.timezone ?? 'UTC';
         try {
-            if (trigger.type === 'scheduled') {
-                return Date.parse(trigger.triggerAt) > Date.now()
-                    ? formatTriggerTime(new Date(trigger.triggerAt), trigger.timezone, this._t)
-                    : null;
-            }
-            const computeTimezone = trigger.timezone ?? 'UTC';
             let next: Date | null | undefined;
-            if (trigger.recurrence) {
-                next = getNextTodoRecurrenceRuns(trigger.recurrence, computeTimezone, 1)[0];
+            if (trigger.type === 'scheduled') {
+                if (todo.last_triggered_at) return this._t('renderer.todo.frequency.nextRunNone');
+                next = new Date(trigger.triggerAt);
+                if (next.getTime() <= Date.now()) return this._t('center.waitingToRun');
+            } else if (trigger.recurrence) {
+                next = getNextTodoRecurrenceRuns(trigger.recurrence, timezone, 1)[0];
             } else if (trigger.cronExpression) {
-                next = this._getNextCronRun(trigger.cronExpression, computeTimezone);
+                next = this._getNextCronRun(trigger.cronExpression, timezone);
             }
-            return next ? formatTriggerTime(next, trigger.timezone, this._t) : null;
+            if (next && Number.isFinite(next.getTime()))
+                return this._t('center.next', { time: formatTriggerTime(next, trigger.timezone, this._t) });
         } catch {
-            return null;
+            // 旧计划可能含有无法解析的 Cron 或时区。
         }
+        return this._t('center.nextUnavailable');
     }
 
     private _getNextCronRun(expression: string, timezone: string): Date | null {
@@ -1606,8 +1704,9 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         const isTemplatePreFill = todo?.id === '__tpl__';
         this.setEditing(true);
 
-        const [recentWorkspaces] = await Promise.all([
+        const [recentWorkspaces, defaultWorkspace] = await Promise.all([
             this._loadRecentWorkspaces(),
+            window.workspaceAPI?.getEffectiveWorkspace?.().catch(() => null),
             (this._eventsReady ??= this._fetchAllEvents()),
             this._loadChatModels()
         ]);
@@ -1626,8 +1725,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         // 结构化规则仅换算展示，无法等价表达的日期跨月或间隔规则继续使用 UTC 编辑。
         this._editTimezone = schedule?.timezone || (isRawCron ? 'UTC' : getSystemTimezone());
         if (isLegacyUtc && !getLegacyRecurrenceInTimezone(schedule, this._editTimezone)) this._editTimezone = 'UTC';
-        const workspaceOptions = this._getWorkspaceOptions(todo?.workspace, recentWorkspaces);
-        const workspaceHint = getWorkspaceDisplayName(todo?.workspace, t);
+        const workspaceOptions = this._getWorkspaceOptions(todo?.workspace, recentWorkspaces, defaultWorkspace);
 
         this.renderEditor(
             t(isNew ? 'renderer.todo.edit.newTitle' : 'renderer.todo.edit.editTitle'),
@@ -1684,9 +1782,10 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
                     id: 'tm-edit-workspace',
                     label: t('renderer.todo.edit.labelWorkspace'),
                     value: getTodoWorkspaceSelectValue(todo?.workspace),
+                    placeholder: t('renderer.todo.workspace.default'),
                     options: workspaceOptions
                 })}
-                <div id="tm-edit-workspace-hint" style="font-size: var(--fs-sm);color:var(--text-tertiary,#888);margin-top:4px;">${escapeHtml(workspaceHint)}</div>
+                <div id="tm-edit-workspace-hint" class="tm-model-effort-note"></div>
             </div>
             ${this._renderModelPicker(todo)}
             <div class="tm-edit-field">
@@ -1706,7 +1805,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         bindDropdownSelects(this);
         this._renderTriggerFields(triggerType, todo);
         this._loadDeliverTargets(todo);
-        this._bindWorkspaceSelect(workspaceOptions);
+        this._bindWorkspaceSelect(workspaceOptions, defaultWorkspace);
         this._bindModelPicker();
         this._bindEnabledCheckbox();
         this.querySelector<HTMLInputElement>('#tm-edit-title')?.focus({ preventScroll: true });
@@ -1893,7 +1992,6 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
     }
 
     private _getModelDetail(alias: string): string {
-        if (!alias) return this._defaultModelAlias ? '' : this._t('renderer.todo.model.noDefault');
         const model = this._getModelByAlias(alias);
         if (!model) return this._t('renderer.todo.model.unavailable');
         return [model.provider_name, model.model_name].filter(Boolean).join(' / ');
@@ -1912,12 +2010,19 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
                     value: `<span class="tm-model-trigger-summary" id="tm-edit-model-summary">${this._renderModelSummary(model, effort)}</span>`
                 })}
             </div>
-            <div class="tm-model-effort-note empty:hidden">${escapeHtml(this._t('renderer.todo.model.hint'))}</div>
+            <div id="tm-edit-model-hint" class="tm-model-effort-note">${escapeHtml(this._modelHint(model))}</div>
         </div>`;
     }
 
+    private _modelHint(model: string): string {
+        const alias = model || this._defaultModelAlias;
+        if (!alias) return this._t('renderer.todo.model.noDefault');
+        if (!this._getModelByAlias(alias)) return this._t('renderer.todo.model.unavailable');
+        return this._t(model ? 'renderer.todo.edit.fixed' : 'renderer.todo.model.hint');
+    }
+
     private _renderModelSummary(model: string, effort: string): string {
-        const label = escapeHtml(this._getModelLabel(model));
+        const label = escapeHtml(this._getModelLabel(model || this._defaultModelAlias));
         const hasVision = this._getModelByAlias(model || this._defaultModelAlias)?.vision === true;
         const effortIcon = effort
             ? `<span class="agent-effort-icon" title="${escapeHtml(this._getReasoningEffortLabel(effort))}" aria-hidden="true">${getEffortIconSVG(effort)}</span>`
@@ -1932,39 +2037,37 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         const trigger = this.querySelector<HTMLButtonElement>('#tm-edit-model-trigger');
         const summary = this.querySelector<HTMLElement>('#tm-edit-model-summary');
         if (!mount || !trigger || !summary) return;
-
         const picker = bindModelPicker({
             id: 'tm-edit-model',
             mount,
             trigger,
             t: (key) => this._t(key),
+            // 勾选实际模型，保存时仍用空别名表示跟随全局默认值。
             getValue: () => ({
-                model: mount.dataset.selectedModel || '',
+                model: mount.dataset.selectedModel || this._defaultModelAlias,
                 effort: mount.dataset.selectedEffort || ''
             }),
             getModels: () => {
-                const models = [
-                    { alias: '', provider_name: '', model_name: this._defaultModelAlias },
-                    ...this._chatModels
-                ];
-                const selected = mount.dataset.selectedModel || '';
-                if (selected && !this._getModelByAlias(selected)) {
-                    models.push({ alias: selected, provider_name: '', model_name: '' });
+                const models = [...this._chatModels];
+                const alias = mount.dataset.selectedModel;
+                if (alias && !this._getModelByAlias(alias)) {
+                    models.push({ alias, provider_name: '', model_name: '', vision: false, reasoningEfforts: [] });
                 }
                 return models.map((model) => ({
                     value: model.alias,
-                    label: this._getModelLabel(model.alias),
+                    label: model.alias,
                     modelName: model.model_name,
                     providerName: model.provider_name,
                     description: this._getModelDetail(model.alias),
-                    vision: this._getModelByAlias(model.alias || this._defaultModelAlias)?.vision === true,
-                    efforts: this._getSupportedEffortValues(model.alias || this._defaultModelAlias)
+                    vision: model.vision,
+                    efforts: this._getSupportedEffortValues(model.alias)
                 }));
             },
             onChange: ({ model, effort }) => {
                 mount.dataset.selectedModel = model;
                 mount.dataset.selectedEffort = effort;
                 summary.innerHTML = this._renderModelSummary(model, effort);
+                this.querySelector('#tm-edit-model-hint')!.textContent = this._modelHint(model);
             }
         });
         this._modelPickerCleanup = () => {
@@ -1974,39 +2077,25 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
     }
 
     private _workspacePathChoice(path: string) {
-        return { value: `${WORKSPACE_SELECT_PATH_PREFIX}${path}`, label: `${getWorkspaceDirName(path)} - ${path}` };
+        return { value: `${WORKSPACE_SELECT_PATH_PREFIX}${path}`, label: path };
     }
 
-    private _getWorkspaceOptions(workspace: TodoWorkspaceConfig | undefined, recentWorkspaces: string[]) {
-        const recent = Array.from(new Set(recentWorkspaces));
-        const selectedPath = workspace?.type === 'path' ? workspace.path : '';
+    private _getWorkspaceOptions(
+        workspace: TodoWorkspaceConfig | undefined,
+        recentWorkspaces: string[],
+        current?: string | null
+    ) {
+        const paths = new Set(recentWorkspaces);
+        if (current) paths.add(current);
+        if (workspace?.type === 'path') paths.add(workspace.path);
         return [
-            { value: WORKSPACE_SELECT_DEFAULT, label: this._t('renderer.todo.workspace.default') },
             { value: WORKSPACE_SELECT_ISOLATED, label: this._t('renderer.todo.workspace.isolated') },
-            ...recent.map((path) => ({
+            ...Array.from(paths, (path) => ({
                 ...this._workspacePathChoice(path),
                 group: this._t('renderer.todo.workspace.recent')
             })),
-            ...(selectedPath && !recent.includes(selectedPath) ? [this._workspacePathChoice(selectedPath)] : []),
             { value: WORKSPACE_SELECT_OTHER, label: this._t('renderer.todo.workspace.other') }
         ];
-    }
-
-    private _updateWorkspaceHint(): void {
-        const select = this.querySelector('#tm-edit-workspace') as HTMLButtonElement;
-        const hint = this.querySelector('#tm-edit-workspace-hint') as HTMLElement;
-        if (!select || !hint) return;
-
-        const workspace = parseTodoWorkspaceSelectValue(select.getAttribute('value')!);
-        if (select.getAttribute('value')! === WORKSPACE_SELECT_DEFAULT) {
-            hint.textContent = this._t('renderer.todo.workspace.hintDefault');
-        } else if (workspace?.type === 'isolated') {
-            hint.textContent = this._t('renderer.todo.workspace.hintIsolated');
-        } else if (workspace?.type === 'path') {
-            hint.textContent = workspace.path;
-        } else {
-            hint.textContent = '';
-        }
     }
 
     private _bindEnabledCheckbox(): void {
@@ -2019,19 +2108,31 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         });
     }
 
-    private _bindWorkspaceSelect(options: ReturnType<TodoMgrEntryWidget['_getWorkspaceOptions']>) {
-        const select = this.querySelector('#tm-edit-workspace') as HTMLButtonElement;
-        if (!select) return;
-
-        let previousValue = select.getAttribute('value')! || WORKSPACE_SELECT_DEFAULT;
-        this._updateWorkspaceHint();
-
-        select.addEventListener('change', async () => {
-            if (select.getAttribute('value')! !== WORKSPACE_SELECT_OTHER) {
-                previousValue = select.getAttribute('value')!;
-                this._updateWorkspaceHint();
-                return;
+    private _bindWorkspaceSelect(
+        options: ReturnType<TodoMgrEntryWidget['_getWorkspaceOptions']>,
+        current?: string | null
+    ) {
+        const select = this.querySelector<HTMLButtonElement>('#tm-edit-workspace')!;
+        const hint = this.querySelector<HTMLElement>('#tm-edit-workspace-hint')!;
+        const defaultValue = current ? this._workspacePathChoice(current).value : '';
+        const setWorkspace = (value: string) => {
+            // 跟随默认时勾选实际路径，保存时仍留空。
+            select.dataset.selectedWorkspace = value;
+            if (!value) updateDropdownSelect(select, defaultValue);
+            select.title = select.querySelector('.od-dropdown-value')!.textContent;
+            if (value === WORKSPACE_SELECT_ISOLATED) {
+                hint.textContent = this._t('renderer.todo.workspace.hintIsolated');
+            } else {
+                hint.textContent = this._t(value ? 'renderer.todo.edit.fixed' : 'renderer.todo.workspace.hintDefault');
             }
+        };
+        setWorkspace(select.getAttribute('value')!);
+
+        // 再次选中已勾选的默认路径也应固定它，此时下拉框不会触发 change。
+        this.querySelector('#tm-edit-workspace-options')!.addEventListener('click', async (event) => {
+            if (!(event.target as Element).closest('[role="option"][aria-selected="true"]')) return;
+            const value = select.getAttribute('value')!;
+            if (value !== WORKSPACE_SELECT_OTHER) return setWorkspace(value);
 
             const t = this.appText;
             const title =
@@ -2048,12 +2149,11 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
                     options.splice(options.length - 1, 0, option);
                 }
                 updateDropdownSelect(select, option.value, options);
+                setWorkspace(option.value);
             } else {
-                updateDropdownSelect(select, previousValue);
+                updateDropdownSelect(select, select.dataset.selectedWorkspace || defaultValue);
             }
             select.focus();
-            previousValue = select.getAttribute('value')! || WORKSPACE_SELECT_DEFAULT;
-            this._updateWorkspaceHint();
         });
     }
 
@@ -2542,9 +2642,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         const deliverTargetValue =
             (this.querySelector('#tm-edit-deliver-target') as HTMLButtonElement)?.getAttribute('value') || '';
         const deliver = this._deliverTargets.get(deliverTargetValue);
-        const workspaceValue =
-            (this.querySelector('#tm-edit-workspace') as HTMLButtonElement)?.getAttribute('value') ||
-            WORKSPACE_SELECT_DEFAULT;
+        const workspaceValue = this.querySelector<HTMLElement>('#tm-edit-workspace')?.dataset.selectedWorkspace || '';
         const workspace = parseTodoWorkspaceSelectValue(workspaceValue) || null;
         const modelPicker = this.querySelector('#tm-edit-model-picker') as HTMLElement | null;
         const selectedModel = modelPicker?.dataset.selectedModel || '';
@@ -2591,8 +2689,8 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
                 if (savedId && !this.globalTodos.some((todo) => todo.id === savedId)) this.globalTodos.push(saved);
             }
             if (action !== this.action) return;
-            this.closeEditor();
             this.select(existingTodo?.id ?? savedId ?? null);
+            this.closeEditor();
             this.feedback('saved');
         } catch (err: any) {
             if (action !== this.action) return;
@@ -2650,14 +2748,36 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
                   })
                 : { confirmed: await showConfirmModal(options), checked: false };
             if (!confirmed || action !== this.action) return;
-            const targets = !plan ? null : checked ? plan.targets : [];
+            const targets: RunTarget[] | null = !plan ? null : checked ? plan.targets : [];
+            this.deletingPlan = { id: todo.id, runIds: new Set(targets?.map((run) => run.id)) };
             const result = await call('deleteScheduledAutomation', todo.id, targets);
+            this.deletingPlan = undefined;
             this.clearDeletedRuns(result);
-            if (action === this.action) this.select(null);
-            this.feedback(result.cleanupFailed ? (targets?.length ? 'cleanupFailed' : 'archiveFailed') : 'removed');
+            this.globalTodos = this.globalTodos.filter((item) => item.id !== todo.id);
+            const removed = new Set([...(result.deleted ?? []), ...(result.missing ?? [])]);
+            this.runs = this.runs.filter((run) => !removed.has(run.id));
+            if (action === this.action) {
+                this.select(null, todo.id);
+                if (!document.activeElement || document.activeElement === document.body) {
+                    const next =
+                        this.querySelector<HTMLElement>('#tm-task-switch') ??
+                        this.querySelector<HTMLElement>('#tm-create-btn');
+                    next?.focus({ preventScroll: true });
+                }
+            } else this.render();
+            const count = this.runs.filter((run) => run.automationId === todo.id).length;
+            if (result.cleanupFailed) this.feedback(targets?.length ? 'cleanupFailed' : 'archiveFailed');
+            else if (count && !this.historyError) {
+                const group = `${this._t('center.archive')} › ${this._t('center.legacy')}`;
+                this.feedback('removedWithHistory', { count, group });
+            } else this.feedback('removed');
         } catch {
             this.feedback('failed');
         } finally {
+            if (this.deletingPlan) {
+                this.deletingPlan = undefined;
+                this.render();
+            }
             this.confirmingDelete = false;
         }
     }

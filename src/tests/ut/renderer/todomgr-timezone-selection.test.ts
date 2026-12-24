@@ -27,12 +27,11 @@ describe('automation task timezone selection', () => {
         }
     });
 
-    test('cards and details show recurring wall time and its IANA timezone', () => {
+    test('sidebar and card show recurring wall time in the selected timezone', () => {
         const widget = widgetFor(todo({ type: 'cron', cronExpression: '30 9 * * *', timezone: 'Asia/Kolkata' }));
 
         expect(widget.querySelector('.taskentry')?.textContent).toContain('9:30');
-        expect(widget.querySelector('.taskentry')?.textContent).toContain('Asia/Kolkata');
-        expect(widget.querySelector('.config')?.textContent).toContain('Asia/Kolkata');
+        expect(widget.querySelector('.config')?.textContent).toContain('9:30');
     });
 
     test('editing an explicit recurring timezone preserves wall time without converting the expression', async () => {
@@ -55,8 +54,8 @@ describe('automation task timezone selection', () => {
         mockSystemTimezone('Asia/Shanghai');
         const plan = todo({ type: 'cron', cronExpression: '30 9 * * *' });
         const widget = widgetFor(plan);
-        expect(widget.querySelector('.taskentry')?.textContent).toContain('Daily at 17:30 (Asia/Shanghai)');
-        expect(widget.querySelector('.config')?.textContent).toContain('Daily at 17:30 (Asia/Shanghai)');
+        expect(widget.querySelector('.taskentry')?.textContent).toContain('Daily at 17:30');
+        expect(widget.querySelector('.config')?.textContent).toContain('Daily at 17:30');
         await widget._enterEditMode(plan);
         expect(widget.querySelector('#tm-edit-timezone')?.getAttribute('value')).toBe('UTC');
         expect(widget.querySelector('#tm-cron-custom-input')?.value).toBe('30 9 * * *');
@@ -73,7 +72,7 @@ describe('automation task timezone selection', () => {
         mockSystemTimezone('Asia/Kathmandu');
         const plan = todo({ type: 'cron', cronExpression: '45 23 * * 6' });
         const widget = widgetFor(plan);
-        expect(widget.querySelector('.taskentry')?.textContent).toContain('Every Sun at 05:30 (Asia/Kathmandu)');
+        expect(widget.querySelector('.taskentry')?.textContent).toContain('Every Sun at 05:30');
         await widget._enterEditMode(plan);
         expect(widget.querySelector('#tm-edit-timezone')?.getAttribute('value')).toBe('UTC');
         expect(widget.querySelector('#tm-cron-custom-input')?.value).toBe('45 23 * * 6');

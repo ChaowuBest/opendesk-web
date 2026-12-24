@@ -8,6 +8,7 @@ import type { TaskState } from '../../../main/aikernel/states/tasks.js';
 import type { Participant } from '../../../main/aikernel/types/index.js';
 import type { TodoTrigger } from '../../../main/applications/todomgr/common.js';
 
+const peekTask = jest.fn();
 const mainAgent = { name: 'main' };
 // 指定的工作区路径会被 resolve 成平台绝对路径（Windows 上带盘符），断言须用同一形态
 const scheduledWorkspace = path.resolve('/scheduled-workspace');
@@ -30,8 +31,11 @@ jest.unstable_mockModule('../../../main/aikernel/memory/review.js', () => ({
 }));
 jest.unstable_mockModule('../../../main/utils/model-network.js', () => ({ fetchModelUrl: jest.fn() }));
 jest.unstable_mockModule('../../../main/aikernel/states/tasks.js', () => ({ TaskState: class {} }));
+jest.unstable_mockModule('../../../main/aikernel/messages.js', () => ({ AssistantMessage: class {} }));
 jest.unstable_mockModule('../../../main/aikernel/states/global.js', () => ({
-    GlobalState: { getInstance: () => ({ taskManagerState: { dispatchPromptToAgent, isTaskAvailable: () => true } }) }
+    GlobalState: {
+        getInstance: () => ({ taskManagerState: { peekTask, dispatchPromptToAgent, isTaskAvailable: () => true } })
+    }
 }));
 jest.unstable_mockModule('../../../main/aikernel/agents/registry.js', () => ({
     AgentRegistry: { getMainAgent: () => mainAgent }
@@ -133,15 +137,16 @@ describe('TodoMgr execution conversation names', () => {
             const extensions = new TaskExtensionManager(task as unknown as TaskState);
             await options.beforePublish(Object.assign(task, { extensions }));
             if (scenario === 'system' || scenario === 'user') {
+                task.chat_context.messages[0].content[0].text = '{"summary":"停止前的摘要"}';
                 extensions.notifyLifecycle({ type: 'stop', reason: scenario });
             } else {
                 if (scenario === 'followUp') {
                     // 模拟全局投递尚未返回时已提交追问，内核只会结算最新一轮。
                     const answer = task.chat_context.messages[0].content[0];
-                    answer.text = 'Report\n{"opendesk_run_summary":"First result","changed":false}';
+                    answer.text = 'Report\n{"summary":"First result"}';
                     await task.hooks.noticeAfterFinishTurn({ task: task as unknown as TaskState });
                     task.getTurnGeneration = () => 2;
-                    answer.text = '{"opendesk_run_summary":"Later reply"}';
+                    answer.text = '{"summary":"Later reply"}';
                 }
                 extensions.onTurnSettled();
             }
@@ -190,12 +195,67 @@ describe('TodoMgr execution conversation names', () => {
         const [context] = task.appendInternalUserMessage.mock.calls[0];
         expect(context).toContain(title);
         expect(context).not.toContain('检查新闻并生成报告');
-        expect(context).toContain('"opendesk_run_summary"');
+        expect(context).toContain('"summary"');
+        expect(context).not.toMatch(/opendesk_run_summary|changed/);
+    });
+
+    test.each(['assistant', 'stop'])('一句话创建首条重发只补一次指令，追问保持原文 (%s)', async (stage) => {
+        const prefix = '/manage-global-todos ';
+        const link = '[manage-global-todos](opendesk-skill:todomgr/manage-global-todos) ';
+        const messages: { role: string; internal?: boolean }[] = [];
+        const listeners = new Set<(message: { role: string }) => void>();
+        const context = {
+            messages,
+            lastUserMessage: () => messages.at(-1),
+            onMessageAppend(fn: (message: { role: string }) => void) {
+                listeners.add(fn);
+                return () => listeners.delete(fn);
+            }
+        };
+        const task = { internal: true, chat_context: context } as unknown as TaskState;
+        const extensions = new TaskExtensionManager(task);
+        const submit = jest.fn<TaskState['submitUserMessage']>(async (message, options = {}) => {
+            expect(await extensions.handleUserMessage(message, options.imageDataUris)).toBeUndefined();
+            const text = { type: 'text', text: message, invalidateRender: jest.fn() };
+            const user = { role: 'user', content: [text], rawText: message, internal: false };
+            messages.push(user);
+            listeners.forEach((fn) => fn(user));
+            options.onUserMessageCommitted?.('first');
+            if (options.interactive) expect(user.internal).toBe(true);
+            if (stage === 'stop') extensions.notifyLifecycle({ type: 'stop', reason: 'user' });
+            else {
+                text.text = message.replace(prefix, link);
+                listeners.forEach((fn) => fn({ role: 'assistant' }));
+            }
+            expect(user.internal).toBeFalsy();
+            const original = message.slice(prefix.length);
+            expect([user.rawText, text.text]).toEqual([original, original]);
+            return { status: 'ok' as const };
+        });
+        Object.assign(task, { extensions, submitUserMessage: submit });
+        peekTask.mockReturnValue(task);
+        application.registerCreationNotifications('compose');
+        application.registerCreationNotifications('compose');
+        await submit(prefix + '汇总 /review');
+        for (const input of ['汇总 /review', prefix + '改为周五汇总']) {
+            messages.length = 0;
+            extensions.onHistoryMutation('system');
+            expect(await extensions.handleUserMessage(input, ['image'])).toEqual({ status: 'ok' });
+            expect(submit.mock.calls.at(-1)).toMatchObject([
+                prefix + input,
+                { imageDataUris: ['image'], interactive: true }
+            ]);
+            extensions.onHistoryMutation('system');
+            expect(await extensions.handleUserMessage('补充收件人')).toBeUndefined();
+        }
+        expect(submit).toHaveBeenCalledTimes(3);
+        extensions.notifyLifecycle({ type: 'dispose' });
+        expect(listeners.size).toBe(0);
     });
 
     test('empty instructions use the title, empty tasks do not run', async () => {
         await execute('empty', '', '  ', undefined);
-        await execute('daily', '每日新闻', ' ', undefined);
+        expect((await execute('daily', '每日新闻', ' ', undefined)).summary).toBe('执行完成');
         expect(dispatchPromptToAgent).toHaveBeenCalledTimes(1);
         expect(dispatchPromptToAgent.mock.calls[0][2]).toBe('每日新闻');
     });
@@ -247,6 +307,7 @@ describe('TodoMgr execution conversation names', () => {
                 expect(outcome).not.toHaveProperty(key);
             }
             if (!reason) expect(outcome.summary).toBe('First result');
+            if (reason === 'user') expect(outcome.summary).toBe('停止前的摘要');
             expect(createdTasks[0].task_name).toBe(todo.title);
         }
     );

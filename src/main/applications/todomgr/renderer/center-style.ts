@@ -10,7 +10,7 @@
  */
 
 export const CENTER_CSS = `
-@scope (.tm-center) to (task-view) {
+@scope (.tm-center, .tm-editor:has(.tm-choices, .tm-templates)) {
     :scope {
         --paper: light-dark(#fff, #252526);
         --ink: light-dark(#1c1917, #efedea);
@@ -43,6 +43,16 @@ export const CENTER_CSS = `
     :scope:is([data-theme='dark'] *) {
         color-scheme: dark;
     }
+}
+.tm-editor:has(.tm-choices) .tm-detail-header {
+    background: color-mix(in srgb, var(--accent-tint) 47%, var(--paper));
+}
+.tm-editor:has(.tm-templates) .tm-detail-scroll {
+    display: flex;
+    flex-direction: column;
+    height: 494px;
+}
+@scope (.tm-center) to (task-view) {
     .center {
         --margin: 24px;
         --inset: clamp(20px, 3cqw, 34px);
@@ -111,7 +121,8 @@ export const CENTER_CSS = `
         background: light-dark(#e9e9ea, #393a3c);
     }
 
-    h2 {
+    h2,
+    .return {
         font-size: var(--fs-lg);
         font-weight: 600;
         line-height: 1.45;
@@ -161,30 +172,133 @@ export const CENTER_CSS = `
         pointer-events: none;
         background: linear-gradient(transparent, var(--paper));
     }
-    .centerbar .btn:hover:enabled,
     .return:hover:enabled,
     .histactions button[aria-expanded='true'],
     .histactions .link:hover:enabled {
         color: var(--accent);
         background: var(--accent-tint);
     }
-    .configtoggle:hover:enabled,
-    .centertabs button:hover:enabled {
+    .configtoggle:hover:enabled {
         background: transparent;
         color: var(--accent);
     }
-    .centertabs button[aria-current]::after {
-        content: '';
-        position: absolute;
-        inset: auto 0 -9px;
-        height: 2px;
-        border-radius: 2px;
-        background: var(--red);
+    .planbar > h2,
+    .planbar > label {
+        color: var(--od-text-muted);
+        font-size: var(--fs-md);
+        font-weight: 500;
     }
+    .planbar > h2 {
+        line-height: 1.5;
+        -webkit-text-stroke-width: 0.2px;
+    }
+    .planbar > label {
+        min-width: 34px;
+    }
+    .planbar > label:is(:hover, :focus-within) {
+        color: var(--text);
+    }
+    .planbar > label .ico {
+        font-size: var(--fs-xl);
+    }
+    .planbar > label:has(:focus-visible) .ico {
+        stroke-width: 2.5;
+    }
+    #tm-create-btn {
+        min-width: 80px;
+        padding-inline: 14px;
+        line-height: normal;
+    }
+    #tm-create-btn .fa-plus {
+        width: 10px;
+        translate: 0 -0.06em;
+    }
+    @container (691px <= width < 911px) {
+        .planbar {
+            padding-inline-end: 6px;
+        }
+        #tm-create-btn {
+            min-width: 68px;
+            padding-inline: 10px;
+        }
+    }
+    @media (pointer: coarse) {
+        .planbar > label {
+            min-width: 44px;
+        }
+        .planbar > label,
+        #tm-create-btn {
+            min-height: 44px;
+        }
+    }
+    .tasklist [data-group] {
+        color: var(--ink);
+    }
+    .taskentry {
+        color: var(--text);
+    }
+    .taskentry .ico {
+        color: var(--chat-ink3);
+    }
+    .taskentry .unread-num {
+        color: var(--accent);
+    }
+    .tasklist .scroll {
+        position: relative;
+        overflow-anchor: none;
+        isolation: isolate;
+    }
+    .plan-shift, .plan-close {
+        animation: plan-shift 290ms cubic-bezier(.25,.78,.26,1) both;
+    }
+    .plan-close {
+        animation-duration: 230ms;
+        animation-delay: 110ms;
+    }
+    .plan-travel {
+        position: relative;
+        z-index: 3;
+        animation: plan-travel 340ms cubic-bezier(.3,.08,.18,1) both;
+    }
+    .plan-enter {
+        animation: plan-appear 180ms ease-out both;
+    }
+    .plan-enter.plan-archive {
+        animation-duration: 160ms;
+        animation-delay: 200ms;
+    }
+    .plan-leave {
+        position: absolute;
+        left: 0;
+        width: 100%;
+        overflow: clip;
+        pointer-events: none;
+        z-index: 2;
+        animation: plan-appear 160ms ease-in reverse both;
+    }
+    .plan-leave > * {
+        position: absolute;
+        pointer-events: none;
+    }
+    @keyframes plan-shift {
+        from { transform: translateY(var(--plan-offset)); }
+    }
+    @keyframes plan-travel {
+        from { transform: translateY(var(--plan-offset)); }
+        24%, 76% { box-shadow: 0 3px 12px var(--line), 0 0 0 1px var(--accent-border); }
+    }
+    @keyframes plan-appear {
+        from { opacity: 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .tasklist * { animation: none !important; }
+    }
+    .plan-leave .taskentry,
     .taskentry[aria-current],
     .taskentry[aria-current]:hover:enabled {
         background: var(--accent-tint);
     }
+    .plan-leave .taskentry strong,
     .taskentry[aria-current] strong {
         color: var(--accent);
         font-weight: 600;
@@ -214,16 +328,22 @@ export const CENTER_CSS = `
         padding-left: 20px;
         gap: 4px;
     }
+    /* 启停提示叠放，按换行较多的一项占位。 */
+    .instructions .field small > span {
+        grid-area: 1 / 1;
+    }
+    .task-switch .toggle {
+        background: light-dark(#d8d4ce, #4a4642);
+    }
+    .task-switch[aria-checked='true'] .toggle {
+        background: var(--sp-color-primary, light-dark(#df4436, #e8563f));
+    }
     .instructions .dial {
         stroke: var(--red);
     }
     .attrs .field {
         align-items: center;
         white-space: nowrap;
-    }
-    .attrs [data-field='space'] .value {
-        direction: rtl;
-        text-align: left;
     }
     .attrs .keyline .ico {
         color: light-dark(#938d86, #a29c96);
@@ -304,9 +424,8 @@ export const CENTER_CSS = `
     .record-actions {
         font-size: var(--glyph);
     }
-    .centerbar .btn .ico,
     .glyph,
-    .turn-options .icon {
+    .turn-options .ico {
         font-size: var(--glyph-lg);
     }
     .detailpane .detail-action,
@@ -316,16 +435,21 @@ export const CENTER_CSS = `
     .histactions .subtle:hover:enabled {
         color: var(--text);
     }
+    #tm-create-btn,
     .histactions .run-action {
         background: var(--accent-tint);
         color: var(--accent);
+    }
+    .histactions .run-action {
         font-weight: 500;
         margin-left: 6px;
         border-radius: 8px;
     }
+    #tm-create-btn:hover:enabled,
     .histactions .run-action:hover:enabled {
         background: color-mix(in srgb, var(--accent-tint) 45%, var(--accent-border));
     }
+    #tm-create-btn:active:enabled,
     .histactions .run-action:active:enabled {
         background: var(--accent-border);
     }
@@ -372,7 +496,7 @@ export const CENTER_CSS = `
     .stack {
         --indent: 7px;
         --space: 10px;
-        --stamp: 100px;
+        --stamp: 91px;
         --action-size: 28px;
         --row-height: 40px;
         --run-line: 21px;
@@ -413,7 +537,7 @@ export const CENTER_CSS = `
 
     .record-actions {
         top: calc(var(--marker-y) - var(--action-size) / 2);
-        right: calc(var(--indent) + var(--stamp) + var(--space));
+        right: calc(var(--indent) + var(--stamp) + 4px);
         opacity: 0;
         pointer-events: none;
     }
@@ -447,7 +571,6 @@ export const CENTER_CSS = `
     @container (max-width: 620px) {
         .stack {
             --space: 7px;
-            --stamp: 91px;
         }
         .recordbtn {
             font-size: calc(var(--fs-base) * 12.5 / 13);
@@ -463,43 +586,10 @@ export const CENTER_CSS = `
         }
     }
 
-    .homebody:has(.template) {
-        min-height: 100%;
-        background: light-dark(#fafafa, #1e1e1e);
-    }
-    .template h2,
-    .tm-tpl-header {
-        color: light-dark(#1d1d1f, var(--ink));
-    }
-    .taskcard {
-        border-color: light-dark(#ebebeb, var(--line));
-        background: var(--paper);
-    }
-    .taskcard:hover:enabled {
-        background: light-dark(#f5f5f7, var(--hover));
-        border-color: light-dark(#d1d1d6, var(--edge));
-        box-shadow: 0 2px 8px #0000000a;
-    }
-    .kind.scheduled {
-        background: light-dark(#eff6ff, #2c3a53);
-        color: light-dark(#2563eb, var(--blue));
-    }
-    .kind.cron {
-        background: light-dark(#f0fdf4, #213d32);
-        color: light-dark(#16a34a, var(--green));
-    }
-    .kind.event {
-        background: light-dark(#fff7ed, #413220);
-        color: light-dark(#ea580c, #f2bb5c);
-    }
-
-    .tm-tpl-desc {
-        color: light-dark(#8e8e93, var(--muted));
-    }
     .return .ico {
         font-size: calc(var(--fs-base) * 18 / 13);
     }
-    .turn-options .icon:hover:enabled {
+    .turn-options button:hover:enabled {
         color: var(--accent);
     }
 }
@@ -649,134 +739,39 @@ export const CENTER_CSS = `
 .automation-conversation [data-agent-input-height-reference] > :has(> agent-input) {
     padding-block: 9px 0;
 }
-.automation-conversation agent-input {
+agent-input[compact] {
     display: block;
-}
-.automation-conversation[streaming] agent-input {
     font-size: 1rem;
     line-height: 1.5;
 }
-.automation-conversation #agent-input-textarea:focus {
+agent-input[compact] #agent-input-textarea:focus {
     outline: none;
 }
-.automation-conversation
+agent-input[compact]
     :is(.agent-input-toolbar-left, .agent-input-footer, #agent-input-speech-btn, .agent-send-divider) {
     display: none !important;
 }
-.automation-conversation .agent-input-toolbar {
+agent-input[compact] .agent-input-toolbar {
     justify-content: flex-end;
 }
-.automation-conversation :is(.agent-input-queue-hint-text, .agent-input-placeholder) {
+agent-input[compact] :is(.agent-input-queue-hint-text, .agent-input-placeholder) {
     white-space: normal;
 }
-/* 运行时沿用 AgentInput 的提示、输入区和工具栏布局，空闲时才压缩为一行。 */
-@scope (.automation-conversation:not([streaming])) {
-    #agent-input-container {
-        border-radius: 17px;
-        padding: 7px 9px;
-        box-shadow: 0 2px 10px #00000008;
-        background: var(--paper);
-        border: 1px solid var(--edge);
-    }
-    #agent-input-container > div {
-        border: none;
-        box-shadow: none;
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
-        align-items: center;
-        border-radius: 0;
-        background: none;
-        overflow: visible;
-    }
-    #agent-input-container > div > div:has(#agent-input-textarea) {
-        padding: 0 5px;
-    }
-    #agent-input-container > div:has(#agent-input-textarea:not(:placeholder-shown)) {
-        display: block;
-    }
-    .relative:has(> #agent-input-textarea) {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr);
-    }
-    #agent-input-textarea {
-        grid-area: 1 / 1;
-        display: block;
-    }
-    #agent-input-textarea:placeholder-shown {
-        min-height: 23px !important;
-    }
-    /* Let the shortcut hint size the empty composer when it wraps on narrow screens. */
-    #agent-input-container .agent-input-placeholder {
-        grid-area: 1 / 1;
-        position: static;
-        align-self: center;
-        word-break: keep-all;
-        overflow-wrap: anywhere;
-        display: block;
-    }
-    #agent-input-textarea:not(:placeholder-shown) ~ .agent-input-placeholder {
-        display: none;
-    }
-    .agent-input-toolbar {
-        padding: 0;
-        min-height: 0;
-        margin: 0;
-        align-self: center;
-        border: none;
-    }
-    #agent-input-container:has(#agent-input-textarea:not(:placeholder-shown)) .agent-input-toolbar {
-        margin-top: 6px;
-    }
-    #agent-input-image-previews {
-        grid-column: 1/-1;
-    }
-    .agent-send-group button {
-        gap: 5px;
-        height: 28px;
-        min-height: 28px;
-        border: none;
-        line-height: 1;
-        padding: 0 11px;
-        border-radius: 8px 2px 2px 8px;
-        font-size: var(--fs-md);
-        font-weight: 600;
-        white-space: nowrap;
-    }
-    .agent-send-btn i {
-        font-size: 11px;
-    }
-    .agent-send-group .agent-clear-btn {
-        width: 28px;
-        border-radius: 2px 8px 8px 2px;
-        padding: 0;
-    }
-    .agent-send-group button:disabled {
-        opacity: 1;
-        color: light-dark(#b4afa9, #a19d99);
-        background: light-dark(#f1efec, #393836);
-    }
-    #agent-input-container:focus-within {
-        border-color: color-mix(in srgb, var(--accent) 56%, var(--rule));
-    }
-    .agent-send-btn:enabled {
-        color: var(--paper);
-        background: var(--ink);
-    }
-    .agent-clear-btn:enabled {
-        background: #b03a3a;
-        color: white;
-    }
-    .agent-send-group button:enabled:hover {
-        filter: brightness(1.18);
-    }
+#tm-quick > agent-input .agent-input-placeholder {
+    display: block;
+    text-wrap: pretty;
+}
+#tm-quick > agent-input .agent-input-ph-key {
+    margin-inline-end: 4px;
+    vertical-align: middle;
 }
 @media (pointer: coarse) {
-    .automation-conversation .agent-send-group button,
-    .tm-center .reader .turn-options .icon {
+    agent-input[compact] .agent-send-group button,
+    .tm-center .reader .turn-options button {
         min-width: 44px;
         min-height: 44px;
     }
-    .automation-conversation #agent-input-textarea {
+    agent-input[compact] #agent-input-textarea {
         font-size: 16px !important;
     }
 }

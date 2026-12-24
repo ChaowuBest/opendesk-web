@@ -489,7 +489,7 @@ describe('task-view streaming history sync (copy/export source)', () => {
 
     test('同轮引导和内部续答仍隐藏摘要，追问保留原文', async () => {
         Object.assign(view, conversationOptions({ id: 'test', automationId: 'daily' }));
-        const tail = '{"opendesk_run_summary":"摘要"}';
+        const tail = '{"summary":"摘要"}';
         const prompt = { type: 'user', task_status: 'running', last_part: textPart('输入'), isLastPart: true };
         const answer = { type: 'assistant_replace', task_status: 'stopped', parts: [textPart('正文\n' + tail)] };
         receive({ ...prompt, message_id: 'u' });

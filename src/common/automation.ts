@@ -65,26 +65,21 @@ export function isFirstAutomationTurn(messages: ChatMessage[], end = messages.le
 }
 
 /** 只解析协议约定的末行，保留正文中的普通 JSON。 */
-export function extractRunResult(text: string, memoryReview = false): { summary?: string; changed?: boolean } {
+export function extractRunResult(text: string): { summary?: string } {
     const line = text.trimEnd().split('\n').at(-1);
     if (!line?.trimStart().startsWith('{')) return {};
     try {
         const result = JSON.parse(line);
-        const field = memoryReview ? 'summary' : 'opendesk_run_summary';
-        const value = result[field];
-        if (typeof value !== 'string' || Object.keys(result).some((key) => key !== field && key !== 'changed'))
-            return {};
-        if ('changed' in result && typeof result.changed !== 'boolean') return {};
-        const summary = Array.from(value.replace(/\s+/gu, ' ').trim()).slice(0, 200).join('');
-        return summary ? { summary, changed: result.changed } : {};
+        if (typeof result.summary !== 'string' || Object.keys(result).length !== 1) return {};
+        return { summary: Array.from(result.summary.replace(/\s+/gu, ' ').trim()).slice(0, 200).join('') };
     } catch {
         return {};
     }
 }
 
 /** 协议尾行只用于执行摘要。保留存档原文，避免影响复制、后续轮次和工具调用。 */
-export function automationAnswerBody(text: string, memoryReview = false): string {
-    const { summary } = extractRunResult(text, memoryReview);
+export function automationAnswerBody(text: string): string {
+    const { summary } = extractRunResult(text);
     if (!summary) return text;
     const body = text.trimEnd().replace(/(?:^|\r?\n)[^\n]*$/, '');
     return body.trim() ? body : summary;

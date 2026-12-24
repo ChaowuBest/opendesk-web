@@ -21,6 +21,7 @@ jest.unstable_mockModule('../../../main/utils/setting.js', () => ({
 }));
 jest.unstable_mockModule('../../../main/utils/model-network.js', () => ({ fetchModelUrl: jest.fn() }));
 jest.unstable_mockModule('../../../main/aikernel/states/tasks.js', () => ({ TaskState: class {} }));
+jest.unstable_mockModule('../../../main/aikernel/messages.js', () => ({ AssistantMessage: class {} }));
 jest.unstable_mockModule('../../../main/aikernel/states/global.js', () => ({ GlobalState: {} }));
 jest.unstable_mockModule('../../../main/aikernel/agents/registry.js', () => ({ AgentRegistry: {} }));
 jest.unstable_mockModule('../../../main/applications/registry.js', () => ({ ApplicationRegistry: {} }));

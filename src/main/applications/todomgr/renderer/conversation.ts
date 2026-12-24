@@ -31,16 +31,24 @@ export function openAutomationConfig(event: MouseEvent) {
 
 type Composer = HTMLElement & { setText(value: string): void; clearAttachedFilePaths(): void };
 
-export function openCreation(host: HTMLElement, hint: string, failed: () => void) {
+const creationInput = {
+    compact: '',
+    'hide-search': '',
+    'hide-goal': '',
+    'hide-disclaimer': '',
+    'disable-fork': 'renderer.slash.noAutomationFork'
+};
+
+export function openCreation(host: HTMLElement, taskName: string, draft: string, failed: () => void) {
     host.hidden = false;
     if (host.firstElementChild) return host.querySelector<HTMLElement>('agent-input')?.focus();
-    const prefix = '/manage-global-todos ';
-    host.innerHTML = '<agent-input class="block p-3" hide-search hide-goal></agent-input>';
-    const input = host.querySelector<Composer>('agent-input')!;
-    input.setText(prefix + hint);
+    const input = document.createElement('agent-input') as Composer;
+    input.className = 'block p-3';
+    for (const [key, value] of Object.entries(creationInput)) input.setAttribute(key, value);
+    host.append(input);
+    input.setText(draft);
     input.focus();
-    input.querySelector('textarea')?.setSelectionRange(prefix.length, prefix.length + hint.length);
-    // AgentInput 加载完模型后会替换 textarea，保留选区但丢失焦点。
+    // AgentInput 加载完模型后会替换 textarea，恢复焦点。
     const ready = new window.MutationObserver(() => {
         ready.disconnect();
         if (document.activeElement === document.body) input.focus();
@@ -52,26 +60,28 @@ export function openCreation(host: HTMLElement, hint: string, failed: () => void
         respondWith(send(detail));
     });
 
-    async function send(detail: { submissionId: string; selectedExecutionNodeId?: string }) {
+    async function send(detail: { message: string; submissionId: string; selectedExecutionNodeId?: string }) {
         host.inert = true;
         try {
             let id!: string;
+            const request = { ...detail, message: '/manage-global-todos ' + detail.message };
             await submitTaskInput(async () => {
                 id = await window.taskManagerAPI.createTask({
                     internal: true,
+                    taskName,
                     creationId: detail.submissionId,
                     selectedExecutionNodeId: detail.selectedExecutionNodeId
                 });
                 await window.applicationAPI.callMainWorld('registerCreationNotifications', id);
                 return id;
-            }, detail);
+            }, request);
             const view = document.createElement('task-view');
             view.setAttribute('task_id', id);
             view.setAttribute('embedded', '');
             view.className = 'block h-full min-h-0';
             Object.assign(view, {
                 allowFork: false,
-                inputAttributes: { 'hide-goal': '', 'disable-fork': 'renderer.slash.noAutomationFork' }
+                inputAttributes: { ...creationInput, 'placeholder-key': 'renderer.automation' }
             });
             input.setText('');
             input.clearAttachedFilePaths();
@@ -105,7 +115,7 @@ export function conversationOptions(run: Pick<Run, 'id' | 'automationId'>) {
     return {
         submissionContext: { automationRunId: run.id },
         queueStore: queues,
-        formatAssistantParts: automationOutputParts(run.automationId === 'memory-review'),
+        formatAssistantParts: automationOutputParts,
         allowFork: false,
         hostHandlesLoadError: true,
         fileTarget: { openFilePreview: openFile, openFileInEditor: openFile },
@@ -121,23 +131,20 @@ export function conversationOptions(run: Pick<Run, 'id' | 'automationId'>) {
     };
 }
 
-function automationOutputParts(memoryReview: boolean) {
-    return (parts: AssistantMessagePart[], messages: ChatMessage[], messageId: string) => {
-        const index = messages.findIndex((m) => m.role === 'assistant' && m.message_id === messageId);
-        // 合并显示内部续答时，只替换链尾的正文，保留过程和原始片段索引。
-        const message = messages[index];
-        const content = message?.role === 'assistant' ? message.content : parts;
-        const { start, text } = finalAnswer(content);
-        const body =
-            index >= 0 && isFirstAutomationTurn(messages, index) ? automationAnswerBody(text, memoryReview) : text;
-        const offset = parts.length - content.length;
-        const last = parts.findLastIndex((p) => p?.type === 'text');
-        const part = parts[last];
-        if (!text || (part?.type === 'text' && body === part.text && text === body)) return parts;
-        return parts.map((p, i) =>
-            i < offset + start || p?.type !== 'text' ? p : { type: 'text' as const, text: i === last ? body : '' }
-        );
-    };
+function automationOutputParts(parts: AssistantMessagePart[], messages: ChatMessage[], messageId: string) {
+    const index = messages.findIndex((m) => m.role === 'assistant' && m.message_id === messageId);
+    // 合并显示内部续答时，只替换链尾的正文，保留过程和原始片段索引。
+    const message = messages[index];
+    const content = message?.role === 'assistant' ? message.content : parts;
+    const { start, text } = finalAnswer(content);
+    const body = index >= 0 && isFirstAutomationTurn(messages, index) ? automationAnswerBody(text) : text;
+    const offset = parts.length - content.length;
+    const last = parts.findLastIndex((p) => p?.type === 'text');
+    const part = parts[last];
+    if (!text || (part?.type === 'text' && body === part.text && text === body)) return parts;
+    return parts.map((p, i) =>
+        i < offset + start || p?.type !== 'text' ? p : { type: 'text' as const, text: i === last ? body : '' }
+    );
 }
 
 export function clearTaskInput(taskId: string): void {

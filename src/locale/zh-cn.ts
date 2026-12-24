@@ -2706,6 +2706,7 @@ export const zhCn: Record<string, string> = {
     'renderer.automation.marked': '已将 ${count} 条执行结果标为已读',
     'renderer.automation.readError': '更新已读状态失败',
     'renderer.automation.enter': '输入消息 · 按 Enter 发送 · Shift + Enter 换行',
+    'renderer.automation.createDraft': '每天早上 9 点整理当天日程',
     'renderer.automation.ctrlEnter': '输入消息 · 按 Ctrl + Enter 发送 · Shift + Enter 换行',
     'renderer.sidebar.automations': '自动化任务',
     'renderer.sidebar.more': '更多',

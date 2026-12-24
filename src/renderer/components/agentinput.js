@@ -1156,15 +1156,16 @@ class AgentInput extends SpeechAgentInput {
      * 计算 textarea 当前允许的最大高度（px）。
      * 从整个输入组件的比例额度中扣除工具栏、附件区和内边距等非 textarea 高度。
      * @param {HTMLTextAreaElement} textarea
+     * @param {number} returnedHeight 已划入编辑区的排队提示高度
      * @returns {number}
      */
-    computeInputMaxHeight(textarea) {
+    computeInputMaxHeight(textarea, returnedHeight = 0) {
         const heightBudget = this.getInputHeightBudget();
         if (heightBudget <= 0) {
             return INPUT_ABSOLUTE_MAX_HEIGHT;
         }
         const renderedTextareaHeight = textarea.offsetHeight || INPUT_MIN_HEIGHT;
-        const nonTextareaHeight = Math.max(0, this.offsetHeight - renderedTextareaHeight);
+        const nonTextareaHeight = Math.max(0, this.offsetHeight - renderedTextareaHeight) + returnedHeight;
         const byRatio = Math.floor(heightBudget * INPUT_AREA_HEIGHT_RATIO - nonTextareaHeight);
         const capped = Math.min(byRatio, INPUT_ABSOLUTE_MAX_HEIGHT);
         return Math.max(INPUT_MIN_HEIGHT, capped);
@@ -1176,7 +1177,9 @@ class AgentInput extends SpeechAgentInput {
      */
     autoResizeTextarea(textarea) {
         if (!textarea) return;
-        const maxHeight = this.computeInputMaxHeight(textarea);
+        const hint = this.hasAttribute('compact') ? this.querySelector('#agent-input-queue-hint') : null;
+        const returnedHeight = hint ? -parseFloat(hint.style.marginBottom) || 0 : 0;
+        const maxHeight = this.computeInputMaxHeight(textarea, returnedHeight);
         const container = this.querySelector('#agent-input-container');
         // 读取 scrollHeight 会触发强制同步布局，此时 textarea 因 height='auto' 瞬时塌缩，
         // flex 布局会让上方消息历史区瞬时变高、最大滚动位置回退，浏览器随即把已钉在
@@ -1188,7 +1191,14 @@ class AgentInput extends SpeechAgentInput {
         }
         // 先归零再按内容高度赋值，避免删除内容时高度残留
         textarea.style.height = 'auto';
-        textarea.style.height = Math.min(textarea.scrollHeight, maxHeight) + 'px';
+        const height = Math.min(textarea.scrollHeight, maxHeight);
+        // 同时收回隐藏提示的占位并扩展编辑区，提示换行时按实际高度计算。
+        const hintHeight = hint?.style.visibility === 'hidden' ? hint.offsetHeight : 0;
+        if (hintHeight !== returnedHeight) {
+            hint.style.marginBottom = hintHeight ? `-${hintHeight}px` : '';
+            textarea.style.maxHeight = hintHeight ? `${INPUT_ABSOLUTE_MAX_HEIGHT + hintHeight}px` : '';
+        }
+        textarea.style.height = height + hintHeight + 'px';
         if (container) {
             container.style.minHeight = frozenMinHeight;
         }
@@ -1609,10 +1619,15 @@ class AgentInput extends SpeechAgentInput {
 
         // 显示或隐藏队列提示（文案静态，但仍需在语言切换后刷新）
         if (queueHint) {
-            queueHint.style.display = this.isRunning ? 'flex' : 'none';
+            const reserveSpace = !this.isRunning && this.matches('task-view agent-input[compact]');
+            const visibilityChanged = reserveSpace !== (queueHint.style.visibility === 'hidden');
+            queueHint.style.display = this.isRunning || reserveSpace ? 'flex' : 'none';
+            queueHint.style.visibility = reserveSpace ? 'hidden' : '';
             const text = queueHint.querySelector('.agent-input-queue-hint-text');
             const label = this.t('renderer.agentInput.queueHint');
-            if (text && text.textContent !== label) text.textContent = label;
+            const labelChanged = text && text.textContent !== label;
+            if (labelChanged) text.textContent = label;
+            if (visibilityChanged || (reserveSpace && labelChanged)) this.autoResizeTextarea(textarea);
         }
 
         // 发送组与停止按钮互斥显示：任务运行中且输入为空时只显示停止按钮
@@ -1880,7 +1895,7 @@ class AgentInput extends SpeechAgentInput {
                     <div id="agent-input-file-tags" class="agent-input-file-tags" style="${this._getAttachedFilePaths().length > 0 ? '' : 'display:none;'}">${fileTags}</div>
                     <div class="relative">
                         <textarea
-                            id="agent-input-textarea" ${this.hasAttribute('compact') ? 'rows="1"' : ''}
+                            id="agent-input-textarea"
                             placeholder="${inputPlaceholder}"
                             aria-label="${inputPlaceholder}"
                             class="w-full min-h-14 max-h-60 overflow-y-auto resize-none border-none outline-none text-gray-700 text-[13px] leading-relaxed"

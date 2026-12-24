@@ -141,7 +141,6 @@ import {
 } from './workspaceFocusLayout.js';
 import { PANEL_FULLSCREEN_CHANGE_EVENT } from './panelFullscreen.js';
 import { listenForAgentInputRequests } from '../input/agentInputRequest.js';
-import { isSidebarCollapsed } from '../sidebarLayout.js';
 import {
     buildAssistantOutputItems,
     getDefaultExpanded,
@@ -457,19 +456,10 @@ class TaskView extends HTMLElement {
             getDefaultPanelWidth: () => `${this._rightSidebarWidth || DEFAULT_RIGHT_SIDEBAR_WIDTH}px`,
             getMaxPanelWidth: () => this._getMaxRightSidebarWidth(),
             shouldSuppressAnimation: () => this._shouldSuppressIncrementalRender(),
-            collapseNavigation: () => {
+            setNavigationCollapsed: (mode, collapsed) => {
                 document.dispatchEvent(
                     new CustomEvent('sidebar-collapse-request', {
-                        detail: { collapsed: true, persist: false },
-                        bubbles: true
-                    })
-                );
-            },
-            isNavigationCollapsed: () => isSidebarCollapsed(),
-            expandNavigation: () => {
-                document.dispatchEvent(
-                    new CustomEvent('sidebar-collapse-request', {
-                        detail: { collapsed: false, persist: false },
+                        detail: { collapsed, persist: false, source: `${this.widget_id}:${mode}` },
                         bubbles: true
                     })
                 );

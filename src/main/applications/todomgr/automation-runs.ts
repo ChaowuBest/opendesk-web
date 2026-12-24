@@ -19,6 +19,7 @@ import { isActiveRun } from './common.js';
 
 const terminalStatus = z.enum(['succeeded', 'failed', 'interrupted', 'stopped']);
 const timestamp = z.number().min(-8.64e15).max(8.64e15);
+const summary = z.string().transform((value) => (value.trim() ? value : undefined));
 const runRecord = z.object({
     id: z.string().min(1),
     automationId: z.string(),
@@ -29,7 +30,7 @@ const runRecord = z.object({
     status: z.union([z.enum(['reserved', 'running']), terminalStatus]),
     finishedAt: timestamp.optional(),
     unread: z.boolean().optional(),
-    summary: z.string().optional()
+    summary: summary.optional()
 });
 const store = z.looseObject({
     updatedAt: z.number(),
@@ -56,7 +57,7 @@ function checkRunIds(runs: readonly Run[]) {
     }
 }
 
-// 旧索引允许多期共用对话。只在删除时保护这些对话，新绑定仍由 start 保证唯一。
+// 旧索引允许多期共用对话。删除和补摘要时都要保护这些对话，新绑定仍由 start 保证唯一。
 export function sharedTaskIds(runs: readonly Run[]) {
     const seen = new Set<string>();
     const shared = new Set<string>();
@@ -186,6 +187,23 @@ export class AutomationRuns {
                 existing.summary = record.summary;
             else return false;
             return true;
+        });
+    }
+
+    async fillSummaries(updates: ReadonlyMap<string, Run>) {
+        return this.write(({ runs }) => {
+            // 等待期间可能已删除、改绑或收到完成回调。只补当前记录，不能重新登记旧快照。
+            const shared = sharedTaskIds(runs);
+            let changed = false;
+            for (const run of runs) {
+                const update = updates.get(run.id);
+                if (!update?.summary || run.summary || isActiveRun(run) || run.status !== update.status) continue;
+                if (!run.taskId || shared.has(run.taskId)) continue;
+                if (update.taskId !== run.taskId || update.automationId !== run.automationId) continue;
+                run.summary = update.summary;
+                changed = true;
+            }
+            return changed;
         });
     }
 
