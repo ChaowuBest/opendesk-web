@@ -8,11 +8,7 @@ import os from 'os';
 import { FactorialMemoryStore } from '../../../main/aikernel/memory/store';
 import { createMemoryToolset } from '../../../main/aikernel/memory/tools';
 import { getGlobalMemoryFilePath, getWorkspaceMemoryFilePath } from '../../../main/aikernel/memory/common';
-import {
-    buildFactorialMemoryReviewPrompt,
-    buildFactorialMemoryReviewSystemPrompt,
-    formatMemoryIndexForReview
-} from '../../../main/aikernel/memory/factorial_memory';
+import { formatMemoryIndexForReview } from '../../../main/aikernel/memory/factorial_memory';
 import { ToolCall } from '../../../main/aikernel/messages';
 
 let testDir: string;
@@ -523,34 +519,69 @@ describe('关键事实记忆', () => {
         }
     });
 
-    test('关键事实回顾 prompt 限定 scope 和用户画像边界', () => {
-        const systemPrompt = buildFactorialMemoryReviewSystemPrompt(
-            '/workspace/.opendesk/memory/memory.json',
-            '/home/.opendesk/memory/memory.json'
-        );
-        const memoryIndex = formatMemoryIndexForReview([
+    test('formatMemoryIndexForReview 输出 scope、uid、heat、title 并按 scope 和热度排序', () => {
+        const index = formatMemoryIndexForReview([
             {
                 scope: 'workspace',
                 chunk: {
-                    uid: 'abc123',
-                    title: '项目构建命令',
-                    content: '项目使用 npm run build 构建。',
+                    uid: 'warm',
+                    title: '热记忆',
+                    content: '内容',
                     heat: 2,
+                    createdAt: '2026-08-01T00:00:00.000Z',
+                    updatedAt: '2026-08-01T00:00:00.000Z'
+                }
+            },
+            {
+                scope: 'global',
+                chunk: {
+                    uid: 'g1',
+                    title: '全局记忆',
+                    content: '内容',
+                    heat: 1,
+                    createdAt: '2026-08-01T00:00:00.000Z',
+                    updatedAt: '2026-08-01T00:00:00.000Z'
+                }
+            },
+            {
+                scope: 'workspace',
+                chunk: {
+                    uid: 'cold',
+                    title: '冷记忆',
+                    content: '内容',
+                    heat: 0,
                     createdAt: '2026-08-01T00:00:00.000Z',
                     updatedAt: '2026-08-01T00:00:00.000Z'
                 }
             }
         ]);
-        const prompt = buildFactorialMemoryReviewPrompt(memoryIndex, '用户: 项目使用 npm run build 构建。');
 
-        expect(systemPrompt).toContain('workspace: 当前工作空间相关事实');
-        expect(systemPrompt).toContain('global: 与当前工作空间无关');
-        expect(systemPrompt).toContain('用户身份、沟通偏好、长期协作偏好属于用户画像 user.md');
-        expect(systemPrompt).toContain('个人偏好、身份背景、沟通习惯、长期协作要求，属于用户画像');
-        expect(systemPrompt).toContain('同一句话同时包含用户偏好和项目事实时，只保存项目事实');
-        expect(systemPrompt).toContain('先 removeMemory 删除旧 uid，再 addMemory');
-        expect(prompt).toContain('先判断每条候选信息属于用户画像、workspace 关键事实、global 关键事实');
-        expect(prompt).toContain('abc123');
-        expect(prompt).toContain('不可信资料');
+        expect(index).toBe(
+            [
+                '- [global / 全局] g1 · heat=1 · 全局记忆',
+                '- [workspace / 工作区] warm · heat=2 · 热记忆',
+                '- [workspace / 工作区] cold · heat=0 · 冷记忆'
+            ].join('\n')
+        );
+    });
+
+    test('formatMemoryIndexForReview 空列表和超过 120 条时给出提示', () => {
+        expect(formatMemoryIndexForReview([])).toBe('(当前没有关键事实记忆。)');
+
+        const memories = Array.from({ length: 121 }, (_, i) => ({
+            scope: 'global' as const,
+            chunk: {
+                uid: `uid-${String(i).padStart(3, '0')}`,
+                title: `记忆 ${i}`,
+                content: '内容',
+                heat: 1,
+                createdAt: '2026-08-01T00:00:00.000Z',
+                updatedAt: '2026-08-01T00:00:00.000Z'
+            }
+        }));
+        const lines = formatMemoryIndexForReview(memories).split('\n');
+
+        expect(lines).toHaveLength(121);
+        expect(lines[120]).toBe('- ... 还有 1 条未列出');
     });
 });
