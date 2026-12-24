@@ -1957,10 +1957,12 @@ class AgentGateFloatingWindow extends HTMLElement {
 
     _navigateToDashboard(highlightEventId) {
         // 安全网关已从侧边栏「应用」迁到「设置 → 安全中心」，跳转目标随之改为该页签；
-        // highlightEventId 交给设置面板在内嵌页加载后补发（entry 收到后切到 dashboard 并高亮）
+        // securityTab='dashboard' 让内嵌页默认落在「实时状态」页签（即使没有具体高亮记录，
+        // 例如点浮窗「详情」/「查看更多」）；highlightEventId 仍交给设置面板补发用于高亮。
         if (window.globalControlAPI && window.globalControlAPI.openSettingEditor) {
             window.globalControlAPI.openSettingEditor({
                 tab: 'security',
+                securityTab: 'dashboard',
                 highlightEventId: highlightEventId || null
             });
         } else if (window.globalControlAPI && window.globalControlAPI.openApplication) {
