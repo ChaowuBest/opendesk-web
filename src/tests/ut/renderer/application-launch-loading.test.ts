@@ -5,6 +5,7 @@ import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { parseHTML } from 'linkedom';
+import { createRendererTranslator, notifyRendererSettingChanged, resolveRendererLocale } from '../../../renderer/locale.js';
 import { makeEnsureSidebarScript } from '../../../main/applications/browser/utils.js';
 
 const rendererHtml = readFileSync(new URL('../../../renderer/index.html', import.meta.url), 'utf8');
@@ -181,6 +182,30 @@ describe('应用启动加载占位', () => {
         );
         expect(catchSource).toContain('showBootstrapError(');
         expect(catchSource).toContain('notifyHostApplicationReady(bundleName)');
+    });
+
+    test('内嵌对话在应用代理就绪前创建的翻译器也跟随宿主语言', () => {
+        const translate = createRendererTranslator();
+        notifyRendererSettingChanged({ locale: 'zh-CN' });
+        try {
+            expect(translate('renderer.taskview.action.copy')).toBe('复制');
+            const startup = sourceBetween(
+                applicationHostSource,
+                'if (!hasPreloadedSettings)',
+                'if (!window.applicationAPI?.setApplicationBundleName)'
+            );
+            vm.runInNewContext(startup, {
+                hasPreloadedSettings: false,
+                window: { frameElement: { ownerDocument: { documentElement: { lang: 'en-US' } } } },
+                document: { documentElement: {} },
+                createRendererTranslator,
+                resolveRendererLocale,
+                notifyRendererSettingChanged
+            });
+            expect(translate('renderer.taskview.action.copy')).toBe('Copy');
+        } finally {
+            notifyRendererSettingChanged({});
+        }
     });
 
     test('沉浸桌面浮窗保留加载占位直到应用就绪', () => {
