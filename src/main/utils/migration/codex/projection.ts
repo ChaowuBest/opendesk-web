@@ -9,7 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import type { TaskJson } from './task-bundle.js';
+import type { TaskJson } from '../../task-bundle.js';
 
 export type Mode = 'text' | 'compact' | 'full';
 

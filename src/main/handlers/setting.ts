@@ -23,6 +23,7 @@ import { modelAuthService } from '../applications/modelauth/service.js';
 import { initializePluginHost } from '../applications/pluginmgr/index.js';
 import { getRendererSettings, getSettingsForSave } from '../applications/settings/renderer-snapshot.js';
 import {
+    completeAgentMigration,
     importQuickPassConfiguration,
     saveModelSettings,
     saveSettingObject
@@ -155,6 +156,10 @@ export function registerSettingHandlers(channel: ServerChannel, handlerOptions?:
     register('setting:updateModelSettings', async (_event, change) => {
         const result = await saveModelSettings(change, { getPreferredSystemLanguages });
         return result.status === 'ok' ? { ...result, data: rendererSettingsSnapshot(result.data) } : result;
+    });
+    register('setting:completeAgentMigration', async (_event, input) => {
+        const result = await completeAgentMigration(input);
+        return result.status === 'ok' ? { ...result, data: { status: 'ok' as const } } : result;
     });
     register('quickpass:import', async (_event, quickpass) => {
         return importQuickPassConfiguration(quickpass, {

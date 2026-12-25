@@ -87,6 +87,8 @@ import {
 import { setPlatform, getPlatform } from '../platforms/base.js';
 import { ElectronPlatform } from '../platforms/electron.js';
 import { registerTaskTransferHandlers } from './utils/task-transfer-ipc.js';
+import { registerCodexMigrationHandlers } from './utils/migration/codex/ipc.js';
+import { createCodexMigrationRunner } from './services/codex-migration.js';
 import { refreshRuntimePreferredSystemLanguages } from './utils/system-language-refresh.js';
 import * as taskTransfer from './aikernel/task/transfer.js';
 import { TaskView } from './aikernel/task/view.js';
@@ -1131,6 +1133,10 @@ const registerUsageAPIHandlers = () => {
 const registerTaskManagerAPIHandlers = () => {
     const globalState = GlobalState.getInstance();
     registerTaskTransferHandlers(globalState.taskManagerState, () => globalMainWindow, taskTransfer);
+    registerCodexMigrationHandlers(
+        () => globalMainWindow,
+        createCodexMigrationRunner(() => globalState.taskManagerState)
+    );
     registerElectronTaskSearchHandlers(ipcMain);
     // 退出前释放所有 BrowserController（CDP 会话与 debugger listener），确保干净卸载
     app.once('will-quit', () => BrowserManager.removeAllControllers());

@@ -194,6 +194,7 @@ declare global {
                 data: LoadedSettingObject;
                 sideEffectFailures: SettingSideEffectFailure[];
             }>;
+            completeAgentMigration: (options?: { skills?: boolean }) => Promise<{ status: 'ok' }>;
             onSettingChanged?: (callback: (settingObject: LoadedSettingObject) => void) => () => void;
             submitFeedback: (submission: unknown) => Promise<any>;
             getProviderTemplates: () => Promise<
@@ -268,6 +269,42 @@ declare global {
          * 因此实现与声明不会各写一遍、谁都不约束谁。
          */
         taskManagerAPI: import('./taskManagerApi.js').TaskManagerApiContract;
+        codexMigrationAPI: {
+            preview: (source: 'scan' | 'files' | 'memory') => Promise<{
+                token: string;
+                workspace: string;
+                auto: boolean;
+                entries: Array<{
+                    id: string;
+                    name: string;
+                    parentId: string | null;
+                    messageCount: number;
+                    kind?: 'session' | 'memory' | 'skill';
+                    skillName?: string;
+                    project?: string;
+                    sourcePath?: string;
+                    archived?: boolean;
+                    modified?: number;
+                }>;
+            } | null>;
+            discard: (token: string) => Promise<void>;
+            migrate: (
+                token: string,
+                selectedIds: string[],
+                workspace: string,
+                tools: 'full' | 'compact' | 'text'
+            ) => Promise<{
+                created: number;
+                appended: number;
+                enriched: number;
+                skipped: number;
+                conflicts: number;
+                memories: number;
+                updated: number;
+                skills: number;
+                updatedSkills: number;
+            }>;
+        };
         applicationAPI: {
             setApplicationBundleName: (bundleName: string) => Promise<void>;
             call: (methodName: string, ...args: unknown[]) => Promise<any>;

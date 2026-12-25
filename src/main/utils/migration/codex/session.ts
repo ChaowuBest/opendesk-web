@@ -14,9 +14,9 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import type { Readable } from 'node:stream';
-import { t } from '../../locale/index.js';
-import { zstdLoader } from '../loader/zstd.js';
-import { type TaskJson, TaskTransferError } from './task-bundle.js';
+import { t } from '../../../../locale/index.js';
+import { zstdLoader } from '../../../loader/zstd.js';
+import { type TaskJson, TaskTransferError } from '../../task-bundle.js';
 
 type Row = Record<string, any>;
 type Boundary = { index: number; number: number };

@@ -23,6 +23,7 @@ import {
 import { onNetworkConfigChanged } from '../../utils/proxy-env.js';
 import { LLM } from '../../aikernel/llm.js';
 import { ApplicationRegistry, notifyWorkerSettingUpdate } from '../registry.js';
+import { getFeatureManager } from '../../../common/features/manager.js';
 import { prepareFileMgrWorkspaceSettings } from '../filemgr/workspace.js';
 import { notifyFileMgrEmbeddingConfigChanged } from '../filemgr/embedding-config.js';
 import { toErrorMessage } from '../../../common/utils/error.js';
@@ -210,4 +211,61 @@ export async function importQuickPassConfiguration(
     } catch (error) {
         return { status: 'error', message: toErrorMessage(error) };
     }
+}
+
+const AgentMigrationCompletionSchema = z.object({
+    skills: z.boolean().optional().default(false)
+});
+
+/** Worker 回执超时：Worker 单线程，回执丢失时不能把已成功的迁移和前端弹窗一起挂住。 */
+const SKILL_WORKER_REFRESH_TIMEOUT_MS = 10_000;
+
+/**
+ * 外部智能体数据迁移完成后的设置侧收尾接口。
+ * 迁移模块只负责导入数据落盘，不保存设置或依赖运行时应用；前端在迁移完成后调用本接口，
+ * 由设置侧统一触发技能注册表在 main / worker / AI 缓存中的刷新。数据已落盘，刷新异常或
+ * Worker 超时只记日志，不把已成功的导入误报为失败。
+ */
+export async function completeAgentMigration(
+    input: unknown
+): Promise<{ status: 'ok' } | { status: 'error'; message: string }> {
+    const parsed = AgentMigrationCompletionSchema.safeParse(input ?? {});
+    if (!parsed.success) return { status: 'error', message: 'invalid migration completion payload' };
+    if (parsed.data.skills && !getFeatureManager().isApplicationDisabled('skillmgr')) {
+        const app = ApplicationRegistry.getApplication('skillmgr') as
+            { refresh?: () => unknown; sendEventToSubscribers?: (event: string) => unknown } | undefined;
+        if (app && typeof app.refresh === 'function') {
+            try {
+                await app.refresh();
+                app.sendEventToSubscribers?.('skillsChanged');
+            } catch (error) {
+                logger.warn(`[setting] failed to refresh skillmgr after migration: ${toErrorMessage(error)}`);
+            }
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+                const timeout = new Promise<undefined>((resolve) => {
+                    timer = setTimeout(() => resolve(undefined), SKILL_WORKER_REFRESH_TIMEOUT_MS);
+                    timer.unref?.();
+                });
+                const workerResult = await Promise.race([
+                    ApplicationRegistry.callWorker('skillmgr', 'refresh'),
+                    timeout
+                ]);
+                if (workerResult?.status !== 'ok') {
+                    logger.warn(
+                        `[setting] failed to refresh worker skills after migration: ${
+                            workerResult
+                                ? (workerResult.message ?? 'unknown')
+                                : `no reply in ${SKILL_WORKER_REFRESH_TIMEOUT_MS}ms`
+                        }`
+                    );
+                }
+            } catch (error) {
+                logger.warn(`[setting] failed to refresh worker skills after migration: ${toErrorMessage(error)}`);
+            } finally {
+                clearTimeout(timer);
+            }
+        }
+    }
+    return { status: 'ok' };
 }

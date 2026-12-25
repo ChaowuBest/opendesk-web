@@ -19,10 +19,10 @@ import path from 'path';
 import fs from 'fs';
 import { pathToFileURL } from 'url';
 import { spawn } from 'child_process';
-import { getOpendeskDirectory, Setting } from '../../../utils/setting.js';
+import { Setting } from '../../../utils/setting.js';
+import { getUserSkillsDirectory } from '../../../utils/skill-directory.js';
 import { toErrorMessage } from '../../../../common/utils/error.js';
 import { BaseTool, BaseToolset } from '../../../aikernel/tool.js';
-import { registerSkillImportTarget } from '../../../aikernel/skill.js';
 import { parseAndValidateSkillMd, synthesizeSkillMdFromMetadata } from '../skill-schema.js';
 import {
     isSkillEntryFilename,
@@ -33,7 +33,6 @@ import {
 import { logger } from '../../../utils/logger.js';
 import { getPlatform } from '../../../../platforms/base.js';
 
-const SKILLS_DIR_NAME = 'skills';
 const REFERENCES_DIR = 'references';
 const SCRIPTS_DIR = 'scripts';
 const ASSETS_DIR = 'assets';
@@ -172,12 +171,7 @@ export class SkillRegistry {
 
     /** 用户技能目录：与其它应用一致，放在 apps/skills/resources 下 */
     getSkillsDirectory(): string {
-        const appDir = getOpendeskDirectory();
-        const skillsDir = path.join(appDir, 'apps', SKILLS_DIR_NAME, 'resources');
-        if (!fs.existsSync(skillsDir)) {
-            fs.mkdirSync(skillsDir, { recursive: true });
-        }
-        return skillsDir;
+        return getUserSkillsDirectory();
     }
 
     /**
@@ -907,12 +901,6 @@ export class SkillRegistry {
 
 /** 单例实例 */
 export const skillRegistry = SkillRegistry.getInstance();
-
-// 向 aikernel 侧注入用户技能目录与刷新能力（如 Codex 技能导入），避免 aikernel 反向依赖 applications 层
-registerSkillImportTarget({
-    getSkillsDirectory: () => skillRegistry.getSkillsDirectory(),
-    refresh: () => skillRegistry.refresh()
-});
 
 /** _loadSkillFromDir 的返回类型 */
 export interface LoadSkillSuccess {
