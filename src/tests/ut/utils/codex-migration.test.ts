@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { zstdCompressSync } from 'node:zlib';
 import { jest } from '@jest/globals';
 import { discoverCodex, previewCodexMigration, type Mode } from '../../../main/utils/migration/codex/index.js';
@@ -480,7 +481,8 @@ describe('external conversations', () => {
     });
 
     test('utils/migration modules never import aikernel or applications, even as type-only imports', () => {
-        const root = new URL('../../../main/utils/migration/', import.meta.url).pathname;
+        // 用 fileURLToPath 而非 URL.pathname：后者会百分号编码空格（如 CI 工作目录 "oh-robot opendesk CI@..."），拼出的路径不存在。
+        const root = fileURLToPath(new URL('../../../main/utils/migration/', import.meta.url));
         const files: string[] = [];
         const walk = (dir: string) => {
             for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
