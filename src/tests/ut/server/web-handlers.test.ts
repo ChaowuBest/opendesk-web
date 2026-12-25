@@ -464,7 +464,7 @@ describe('WebServerChannel disconnect & web core handlers', () => {
         });
 
         // fs.watch 事件在 CI 高并发下可能晚于固定延时到达，改为轮询等待
-        const waitFor = async (predicate: () => boolean, timeoutMs = 2000): Promise<void> => {
+        const waitFor = async (predicate: () => boolean, timeoutMs = 10000): Promise<void> => {
             const deadline = Date.now() + timeoutMs;
             while (!predicate() && Date.now() < deadline) {
                 await new Promise((resolve) => setTimeout(resolve, 50));
