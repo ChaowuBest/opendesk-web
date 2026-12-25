@@ -508,22 +508,16 @@ function exposeTaskManagerAPI() {
             }
             return result.data;
         },
-        previewTaskImport: async (mode = undefined) => {
-            const result = await ipcRenderer.invoke('taskManager:previewTaskImport', mode);
+        previewTaskImport: async () => {
+            const result = await ipcRenderer.invoke('taskManager:previewTaskImport');
             if (result.status !== 'ok') throw new Error(result.message);
             return result.data;
         },
         discardTaskImport: async (token) => {
             await ipcRenderer.invoke('taskManager:discardTaskImport', token);
         },
-        importTaskBundle: async (token, selectedIds, workspace = undefined, tools = undefined) => {
-            const result = await ipcRenderer.invoke(
-                'taskManager:importTaskBundle',
-                token,
-                selectedIds,
-                workspace,
-                tools
-            );
+        importTaskBundle: async (token, selectedIds, workspace) => {
+            const result = await ipcRenderer.invoke('taskManager:importTaskBundle', token, selectedIds, workspace);
             if (result.status !== 'ok') throw new Error(result.message);
             return result.data;
         },
@@ -1367,10 +1361,35 @@ function exposeInteractiveTerminalAPI() {
     });
 }
 
+function exposeCodexMigrationAPI() {
+    safeExposeInMainWorld('codexMigrationAPI', {
+        preview: async (source) => {
+            const result = await ipcRenderer.invoke('codexMigration:previewCodexImport', source);
+            if (result.status !== 'ok') throw new Error(result.message);
+            return result.data;
+        },
+        discard: async (token) => {
+            await ipcRenderer.invoke('codexMigration:discardCodexImport', token);
+        },
+        migrate: async (token, selectedIds, workspace, tools) => {
+            const result = await ipcRenderer.invoke(
+                'codexMigration:migrateCodexImport',
+                token,
+                selectedIds,
+                workspace,
+                tools
+            );
+            if (result.status !== 'ok') throw new Error(result.message);
+            return result.data;
+        }
+    });
+}
+
 exposeApplicationAPI();
 exposeInteractiveTerminalAPI();
 exposeInspirationBridge();
 exposeTaskManagerAPI();
+exposeCodexMigrationAPI();
 exposeFSAPI();
 exposeOfficeHostAPI();
 exposeThemeAPI();
@@ -1694,6 +1713,11 @@ if (shouldExposeMainWindowAPIs()) {
             };
         },
         updateModelSettings: (change) => invokeSaveSettingObject(change, 'setting:updateModelSettings'),
+        completeAgentMigration: async (options) => {
+            const result = await ipcRenderer.invoke('setting:completeAgentMigration', options);
+            if (result.status !== 'ok') throw new Error(result.message);
+            return result.data;
+        },
         onSettingChanged: (callback) => settingChangedDispatcher.subscribe(callback),
         isFullscreen: async () => {
             const result = await ipcRenderer.invoke('setting:isFullscreen');

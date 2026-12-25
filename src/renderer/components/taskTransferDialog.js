@@ -36,14 +36,14 @@ const TRANSFER_CSS = `
 let opening = false;
 
 export async function showTaskTransfer(host, t, mode) {
-    if (opening || document.querySelector('[data-task-transfer]')) return;
+    if (opening || document.querySelector('[data-task-transfer], [data-codex-migration]')) return;
     opening = true;
     try {
         const dialog = new TaskTransferDialog(host, t, mode);
         let preview, error;
         if (mode !== 'export') {
             try {
-                preview = await window.taskManagerAPI.previewTaskImport(mode);
+                preview = await window.taskManagerAPI.previewTaskImport();
                 if (!preview) return;
             } catch (failure) {
                 error = failure;
@@ -93,16 +93,6 @@ class TaskTransferDialog {
                     </div>`
                     }
                     <div data-transfer-selection hidden>
-                        ${
-                            this.mode === 'codex'
-                                ? `<label class="od-transfer-toolbar">${this.t('taskTransfer.codexTools')}
-                            <select data-codex-tools class="od-transfer-search">
-                                <option value="full">${this.t('taskTransfer.fullCodex')}</option>
-                                <option value="compact">${this.t('taskTransfer.compactCodex')}</option>
-                                <option value="text">${this.t('taskTransfer.textCodex')}</option>
-                            </select></label>`
-                                : ''
-                        }
                         <div class="od-transfer-toolbar">
                             <input class="od-transfer-search" data-transfer-search aria-label="${this.t('taskTransfer.search')}" placeholder="${this.t('taskTransfer.search')}">
                             <button class="od-confirm-btn od-confirm-btn-cancel" data-transfer-all>${this.t('taskTransfer.selectAll')}</button>
@@ -177,7 +167,7 @@ class TaskTransferDialog {
                 this.entries = preview.entries;
                 this.workspace = preview.workspace;
                 this.renderWorkspace();
-                this.selected = new Set(preview.auto ? [] : this.entries.map((entry) => entry.id));
+                this.selected = new Set(this.entries.map((entry) => entry.id));
             } else {
                 const tasks = await window.taskManagerAPI.getTaskList();
                 this.entries = tasks
@@ -249,20 +239,13 @@ class TaskTransferDialog {
                   .map((entry, index) => {
                       const detail =
                           this.mode !== 'export'
-                              ? this.mode === 'codex' && entry.id.startsWith('memory_')
-                                  ? this.t('taskTransfer.codexMemory')
-                                  : this.mode === 'codex' && entry.kind === 'skill'
-                                    ? this.t('taskTransfer.codexSkill')
-                                    : entry.messageCount < 0
-                                      ? new Date(entry.modified).toLocaleString()
-                                      : this.t('taskTransfer.messages', { count: entry.messageCount })
+                              ? this.t('taskTransfer.messages', { count: entry.messageCount })
                               : entry.running
                                 ? this.t('taskTransfer.running')
                                 : '';
                       return `<label class="od-transfer-row"><input type="checkbox" data-row="${index}" ${this.selected.has(entry.id) ? 'checked' : ''} ${this.busy ? 'disabled' : ''}>
                 <span>${escapeHtml(entry.name || this.t('taskTransfer.unnamed'))}<small>${escapeHtml(detail)}</small>
                 ${entry.project ? `<small>${escapeHtml(entry.project)}</small>` : ''}
-                ${entry.archived ? `<small>${this.t('taskTransfer.archivedCodex')}</small>` : ''}
                 ${entry.parentId ? `<small>${escapeHtml(this.t('taskTransfer.child'))}</small>` : ''}
                 </span></label>`;
                   })
@@ -297,19 +280,13 @@ class TaskTransferDialog {
         this.status(this.t('taskTransfer.processing'));
         try {
             if (this.mode !== 'export') {
-                const mode = this.find('[data-codex-tools]')?.value;
                 const count = await window.taskManagerAPI.importTaskBundle(
                     this.token,
                     [...this.selected],
-                    this.workspace,
-                    ...(this.mode === 'codex' ? [mode === 'compact' ? mode : mode !== 'text'] : [])
+                    this.workspace
                 );
                 this.token = undefined;
-                this.status(
-                    this.mode === 'codex'
-                        ? this.t('taskTransfer.codexResult', count)
-                        : this.t('taskTransfer.importResult', { count })
-                );
+                this.status(this.t('taskTransfer.importResult', { count }));
             } else {
                 const result = await window.taskManagerAPI.exportTaskBundle([...this.selected]);
                 if (!result) {

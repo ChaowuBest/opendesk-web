@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { fork } from 'node:child_process';
 import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { BaseWorker } from '../../../../../packages/app-sdk/src/index.js';
@@ -324,7 +325,8 @@ if (isMainThread && !process.env.FILEMGR_BM25_RESTART_CHILD) {
                             '--import',
                             'tsx',
                             '--import',
-                            new URL('../../../test-env.ts', import.meta.url).pathname
+                            // fileURLToPath 而非 URL.pathname：后者百分号编码空格，路径含空格的 CI 工作目录会加载失败
+                            fileURLToPath(new URL('../../../test-env.ts', import.meta.url))
                         ],
                         env: {
                             ...process.env,

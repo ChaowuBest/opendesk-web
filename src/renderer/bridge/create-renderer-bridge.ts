@@ -297,6 +297,8 @@ export function createRendererBridge(
             };
         },
         updateModelSettings: (change: unknown) => invokeSaveSettingObject(change, 'setting:updateModelSettings'),
+        completeAgentMigration: (options: { skills?: boolean } = {}) =>
+            invokeOk(channel, 'setting:completeAgentMigration', options),
         onSettingChanged: (callback: (settingObject: unknown) => void) => settingChangedDispatcher.subscribe(callback),
         isFullscreen: async () => false,
         setFullscreen: async () => {

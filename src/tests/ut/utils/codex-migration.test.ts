@@ -1,15 +1,23 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { zstdCompressSync } from 'node:zlib';
 import { jest } from '@jest/globals';
-import { discoverCodex } from '../../../main/utils/codex-discovery.js';
+import { discoverCodex, previewCodexMigration, type Mode } from '../../../main/utils/migration/codex/index.js';
 import { TaskManagerState } from '../../../main/aikernel/states/tasks.js';
 import { UserMessage } from '../../../main/aikernel/messages.js';
 import { FactorialMemoryStore } from '../../../main/aikernel/memory/store.js';
 import { setCustomOpendeskDirectory } from '../../../main/utils/setting.js';
-import { previewMigration, migrate } from '../../../main/aikernel/task/agent-migration.js';
+import { createCodexMigrationRunner } from '../../../main/services/codex-migration.js';
 import { skillRegistry } from '../../../main/applications/skillmgr/utils/skill-registry.js';
+import type { TaskImportEntry } from '../../../main/utils/task-bundle.js';
+
+const previewMigration = (files: string[]) => previewCodexMigration(files);
+function migrate(entries: TaskImportEntry[], manager: TaskManagerState, workspace: string, tools: boolean | 'compact') {
+    const mode: Mode = tools === 'compact' ? 'compact' : tools ? 'full' : 'text';
+    return createCodexMigrationRunner(() => manager).migrate(entries, workspace, mode);
+}
 
 describe('external conversations', () => {
     let root: string;
@@ -440,5 +448,60 @@ describe('external conversations', () => {
         const third = await previewMigration([source]);
         expect((await migrate(third.entries, manager, root, true)).conflicts).toBe(1);
         await third.dispose();
+    });
+
+    test('rejects a Skill whose SKILL.md fails runtime frontmatter validation', async () => {
+        const source = path.join(root, 'bad-skill');
+        fs.mkdirSync(source, { recursive: true });
+        // description 超过运行时 1024 字符上限：发现阶段放行（非空即可），导入必须与
+        // Skill.parseMd 的加载校验一致地拒绝，否则会装进永远加载失败的技能。
+        fs.writeFileSync(
+            path.join(source, 'SKILL.md'),
+            ['---', 'name: overlong-description', `description: ${'x'.repeat(1025)}`, '---', '', '# Body'].join('\n')
+        );
+
+        const preview = await previewMigration([source]);
+        try {
+            expect(preview.entries).toHaveLength(1);
+            await expect(migrate(preview.entries, manager, root, true)).rejects.toMatchObject({
+                code: 'invalidTask'
+            });
+            expect(fs.existsSync(path.join(skillRegistry.getSkillsDirectory(), 'overlong-description'))).toBe(false);
+        } finally {
+            await preview.dispose();
+        }
+    });
+
+    test('scan returns an empty result when the Codex home or archived_sessions folder is missing', async () => {
+        // 未安装 Codex 的机器上点「扫描本机 Codex」应得到空结果，而不是误导性的读写失败错误。
+        expect((await discoverCodex(path.join(root, 'no-such-home'))).entries).toEqual([]);
+        fs.mkdirSync(path.join(root, 'partial', 'sessions'), { recursive: true });
+        const preview = await discoverCodex(path.join(root, 'partial'));
+        expect(preview.entries).toEqual([]);
+    });
+
+    test('utils/migration modules never import aikernel or applications, even as type-only imports', () => {
+        // 用 fileURLToPath 而非 URL.pathname：后者会百分号编码空格（如 CI 工作目录 "oh-robot opendesk CI@..."），拼出的路径不存在。
+        const root = fileURLToPath(new URL('../../../main/utils/migration/', import.meta.url));
+        const files: string[] = [];
+        const walk = (dir: string) => {
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, entry.name);
+                if (entry.isDirectory()) walk(full);
+                else if (entry.name.endsWith('.ts')) files.push(full);
+            }
+        };
+        walk(root);
+        expect(files.length).toBeGreaterThan(0);
+        for (const file of files) {
+            const source = fs.readFileSync(file, 'utf8');
+            const specifiers = [
+                ...source.matchAll(/(?:import|export)\s+[^'"]*from\s*['"]([^'"]+)['"]/g),
+                ...source.matchAll(/import\s*\(\s*['"]([^'"]+)['"]\s*\)/g)
+            ].map((match) => match[1]);
+            for (const specifier of specifiers) {
+                expect(specifier).not.toMatch(/aikernel|applications/);
+            }
+        }
     });
 });

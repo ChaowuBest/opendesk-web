@@ -13,8 +13,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
-import { header, readCodexSession } from './codex-session.js';
-import { type TaskImportPreview, type TaskImportEntry, TaskTransferError } from './task-bundle.js';
+import { header, readCodexSession } from './session.js';
+import { type TaskImportPreview, type TaskImportEntry, TaskTransferError } from '../../task-bundle.js';
 import { parse as parseYaml } from 'yaml';
 
 const noArtifacts = async () => ({ restored: 0, failed: 0 });

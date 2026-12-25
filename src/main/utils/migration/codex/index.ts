@@ -5,7 +5,7 @@
  * You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
  * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
- * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
  * See the Mulan PSL v2 for more details.
  */
 
@@ -13,11 +13,13 @@ import { createHash } from 'node:crypto';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { projectMessages, type Mode } from '../../utils/codex-projection.js';
-import { canonical, memoryEntries, skillEntries } from '../../utils/codex-discovery.js';
-import { atomicWriteFileSync } from '../../utils/temp.js';
-import { getTaskDirectory } from '../../utils/setting.js';
-import { header, readCodexSession } from '../../utils/codex-session.js';
+import { projectMessages, type Mode } from './projection.js';
+import { canonical, discoverCodex, memoryEntries, skillEntries } from './discovery.js';
+import { header, readCodexSession } from './session.js';
+import { atomicWriteFileSync } from '../../temp.js';
+import { getTaskDirectory } from '../../setting.js';
+import { getUserSkillsDirectory } from '../../skill-directory.js';
+import { copyTree } from '../../../../utils/path.js';
 import {
     normalizeImportedTask,
     readTaskImportFile,
@@ -25,18 +27,87 @@ import {
     type TaskImportEntry,
     type TaskImportPreview,
     type TaskJson
-} from '../../utils/task-bundle.js';
-import { FactorialMemoryStore } from '../memory/store.js';
-import { TOOL_RESULT_STORAGE_VERSION } from '../messages.js';
-import {
-    buildToolResultReplacementText,
-    getToolResultArtifactRelativePath,
-    persistToolResultArtifact,
-    truncateToolResultForPreview
-} from '../compaction/tool-results.js';
-import { deserializeTaskData } from './serializer.js';
-import type { TaskManagerState } from './manager.js';
-import type { TaskState } from '../states/tasks.js';
+} from '../../task-bundle.js';
+
+export { discoverCodex };
+export type { Mode } from './projection.js';
+
+export interface CodexImportRecord {
+    sourceId: string;
+    sourcePath?: string;
+    project?: string;
+    modified?: number;
+    importedAt: string;
+    mode: 'full' | 'compact' | 'text';
+    sha256: string;
+    sourceParts?: number;
+    transcript: string;
+}
+
+export interface CodexMigrationReport {
+    created: number;
+    appended: number;
+    enriched: number;
+    skipped: number;
+    conflicts: number;
+    memories: number;
+    updated: number;
+    skills: number;
+    updatedSkills: number;
+}
+
+/** 迁移会话所需的最小任务视图；由宿主侧真实 TaskState 结构满足，避免 utils 反向依赖 aikernel。 */
+export interface CodexTaskView {
+    task_status: string;
+    updated_at?: Date;
+    codexImport?: CodexImportRecord;
+    chat_context: { messages: any[]; toJSON(): unknown };
+    getWorkspace(): string;
+    toJSON(): object;
+}
+
+export interface CodexTaskManagerView {
+    flushAllPendingSaves(): Promise<unknown>;
+    getTask(id: string): CodexTaskView | undefined;
+    saveSync(): unknown;
+    publishTaskListUpdate(): unknown;
+}
+
+export interface CodexToolPreviewOptions {
+    thresholdChars?: number;
+    thresholdLines?: number;
+    headChars?: number;
+    tailChars?: number;
+    headLines?: number;
+    tailLines?: number;
+    prefer?: 'chars' | 'lines';
+}
+
+/** aikernel 侧能力的注入端口；在 services 组合层绑定，utils 内不出现对 aikernel 的依赖。 */
+export interface CodexMigrationPorts {
+    createTask(json: TaskJson, manager: CodexTaskManagerView): CodexTaskView;
+    commitTasks(manager: CodexTaskManagerView, tasks: CodexTaskView[]): Promise<unknown>;
+    toolResults: {
+        storageVersion: number;
+        truncateForPreview(result: string, options: CodexToolPreviewOptions): { previewText: string } | undefined;
+        persistArtifact(
+            taskId: string,
+            resultId: string,
+            result: string
+        ): { fullPath: string; relativePath: string; originalChars: number; originalLines: number };
+        relativePath(taskId: string, resultId: string): string;
+        replacementText(previewText: string, relativePath: string): string;
+    };
+    importMemory(input: {
+        workspace: string;
+        sourcePath: string;
+        project: string;
+        name: string;
+        content: string;
+    }): Promise<'memories' | 'updated' | 'skipped' | 'conflicts'>;
+    /** 复用 aikernel 的 SKILL.md 解析（frontmatter 必填校验），保证导入与运行时加载校验一致。 */
+    parseSkillMd(raw: string): { frontmatter: { name: string } };
+}
 
 function digest(input: string) {
     return createHash('sha256').update(input).digest('hex');
@@ -72,20 +143,17 @@ async function hashSkillDirectory(directory: string): Promise<string> {
     return hash.digest('hex');
 }
 
-async function importSkill(
-    entry: TaskImportEntry,
-    workspace: string
-): Promise<'skills' | 'updatedSkills' | 'skipped' | 'conflicts'> {
-    const raw = await entry.readJson();
-    const sourcePath = typeof raw.skillPath === 'string' ? raw.skillPath : entry.sourcePath;
-    if (!sourcePath) throw new TaskTransferError('invalidTask');
-    const sourceStat = await fs.stat(sourcePath).catch(() => undefined);
-    if (!sourceStat?.isDirectory()) throw new TaskTransferError('expired');
-    const skillFile = path.join(sourcePath, 'SKILL.md');
-    const { Skill, getSkillImportTarget } = await import('../skill.js');
-    const skillImportTarget = getSkillImportTarget();
-    const skill = Skill.parseMd(await fs.readFile(skillFile, 'utf8'));
-    const skillName = skill.frontmatter.name.trim();
+/**
+ * 名称由宿主注入的 SKILL.md 解析（Skill.parseMd）得出，保证 description 等 frontmatter
+ * 必填校验与运行时加载一致，避免装进永远加载失败的技能。目录名安全校验留在本模块。
+ */
+function readSkillName(raw: string, parseSkillMd: CodexMigrationPorts['parseSkillMd']): string {
+    let skillName: string;
+    try {
+        skillName = parseSkillMd(raw).frontmatter.name.trim();
+    } catch {
+        throw new TaskTransferError('invalidTask');
+    }
     if (
         !skillName ||
         path.basename(skillName) !== skillName ||
@@ -93,8 +161,23 @@ async function importSkill(
         [...skillName].some((character) => character.charCodeAt(0) < 32)
     )
         throw new TaskTransferError('invalidTask');
+    return skillName;
+}
+
+async function importSkill(
+    entry: TaskImportEntry,
+    workspace: string,
+    ports: CodexMigrationPorts
+): Promise<'skills' | 'updatedSkills' | 'skipped' | 'conflicts'> {
+    const raw = await entry.readJson();
+    const sourcePath = typeof raw.skillPath === 'string' ? raw.skillPath : entry.sourcePath;
+    if (!sourcePath) throw new TaskTransferError('invalidTask');
+    const sourceStat = await fs.stat(sourcePath).catch(() => undefined);
+    if (!sourceStat?.isDirectory()) throw new TaskTransferError('expired');
+    const skillFile = path.join(sourcePath, 'SKILL.md');
+    const skillName = readSkillName(await fs.readFile(skillFile, 'utf8'), ports.parseSkillMd);
     const sourceHash = await hashSkillDirectory(sourcePath);
-    const destinationRoot = skillImportTarget.getSkillsDirectory();
+    const destinationRoot = getUserSkillsDirectory();
     const destination = path.join(destinationRoot, skillName);
     const markerPath = path.join(destination, '.opendesk-source.json');
     const sourceCanonical = canonical(sourcePath);
@@ -110,7 +193,7 @@ async function importSkill(
     }
     const temporary = await fs.mkdtemp(path.join(destinationRoot, '.codex-skill-'));
     try {
-        await fs.cp(sourcePath, temporary, { recursive: true, force: false });
+        await copyTree(sourcePath, temporary);
         const marker: SkillImportMarker = {
             sourcePath,
             project: entry.project ?? workspace,
@@ -133,14 +216,13 @@ async function importSkill(
         } else {
             await fs.rename(temporary, destination);
         }
-        skillImportTarget.refresh();
         return existed ? 'updatedSkills' : 'skills';
     } finally {
         await fs.rm(temporary, { recursive: true, force: true }).catch(() => {});
     }
 }
 
-export async function previewMigration(files: string[]): Promise<TaskImportPreview> {
+export async function previewCodexMigration(files: string[]): Promise<TaskImportPreview> {
     const entries: TaskImportEntry[] = [];
     const snapshots: TaskImportPreview[] = [];
     const codexFiles = new Set(files.filter((file) => /\.jsonl(?:\.zst)?$/i.test(file)));
@@ -270,7 +352,11 @@ function prefix(a: string[], b: string[]) {
  * Keep those outputs recoverable, but keep the task JSON and the live context
  * bounded before normalizeImportedTask performs its copy.
  */
-function externalizeLargeCodexToolResults(source: TaskJson, taskId: string): void {
+function externalizeLargeCodexToolResults(
+    source: TaskJson,
+    taskId: string,
+    toolResults: CodexMigrationPorts['toolResults']
+): void {
     const messages = source.chat_context?.messages;
     if (!Array.isArray(messages)) return;
 
@@ -278,14 +364,14 @@ function externalizeLargeCodexToolResults(source: TaskJson, taskId: string): voi
     // results. The runtime threshold is intentionally higher for live tasks,
     // but retaining that threshold during import still leaves the task JSON
     // dominated by historical output.
-    const importPreviewOptions = {
+    const importPreviewOptions: CodexToolPreviewOptions = {
         thresholdChars: 2_048,
         thresholdLines: 100,
         headChars: 600,
         tailChars: 600,
         headLines: 20,
         tailLines: 20,
-        prefer: 'chars' as const
+        prefer: 'chars'
     };
 
     for (let messageIndex = 0; messageIndex < messages.length; messageIndex++) {
@@ -300,37 +386,41 @@ function externalizeLargeCodexToolResults(source: TaskJson, taskId: string): voi
                 const toolCall = part.toolcalls[toolCallIndex];
                 if (!toolCall || typeof toolCall.result !== 'string') continue;
 
-                const preview = truncateToolResultForPreview(toolCall.result, importPreviewOptions);
+                const preview = toolResults.truncateForPreview(toolCall.result, importPreviewOptions);
                 if (!preview) continue;
 
                 const resultId = `codex-import-${digest(
                     JSON.stringify([taskId, messageIndex, partIndex, toolCallIndex, toolCall.id])
                 ).slice(0, 32)}`;
-                const artifact = persistToolResultArtifact(taskId, resultId, toolCall.result);
+                const artifact = toolResults.persistArtifact(taskId, resultId, toolCall.result);
                 if (!fsSync.existsSync(artifact.fullPath)) continue;
                 const replacementPreview = preview.previewText;
 
                 toolCall.result_storage = {
                     ...(toolCall.result_storage ?? {}),
                     result_id: resultId,
-                    storage_version: TOOL_RESULT_STORAGE_VERSION,
-                    relative_path: getToolResultArtifactRelativePath(taskId, resultId),
+                    storage_version: toolResults.storageVersion,
+                    relative_path: toolResults.relativePath(taskId, resultId),
                     original_chars: artifact.originalChars,
                     original_lines: artifact.originalLines,
                     persisted_at: new Date().toISOString(),
                     replacement_preview: replacementPreview
                 };
-                toolCall.result = buildToolResultReplacementText(replacementPreview, artifact.relativePath);
+                toolCall.result = toolResults.replacementText(replacementPreview, artifact.relativePath);
             }
         }
     }
 }
 
-async function commitCodexTask(manager: TaskManagerState, task: TaskState): Promise<void> {
+async function commitCodexTask(
+    ports: CodexMigrationPorts,
+    manager: CodexTaskManagerView,
+    task: CodexTaskView
+): Promise<void> {
     const maxAttempts = 6;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
         try {
-            await manager.commitImportedTasks([task]);
+            await ports.commitTasks(manager, [task]);
             return;
         } catch (error) {
             if (!(error instanceof TaskTransferError) || !error.retryable || attempt === maxAttempts - 1) {
@@ -341,7 +431,13 @@ async function commitCodexTask(manager: TaskManagerState, task: TaskState): Prom
     }
 }
 
-async function importSession(entry: TaskImportEntry, manager: TaskManagerState, workspace: string, requested: Mode) {
+async function importSession(
+    entry: TaskImportEntry,
+    manager: CodexTaskManagerView,
+    workspace: string,
+    requested: Mode,
+    ports: CodexMigrationPorts
+): Promise<'created' | 'appended' | 'enriched' | 'skipped' | 'conflicts'> {
     const source = await entry.readJson();
     if (source.task_id !== entry.id) throw new TaskTransferError('invalidTask');
     // Keep source identity independent from the bounded task representation. The omitted
@@ -358,7 +454,7 @@ async function importSession(entry: TaskImportEntry, manager: TaskManagerState, 
         (!target || !target.codexImport || target.codexImport.mode === 'full') &&
         /\.jsonl(?:\.zst)?$/i.test(entry.sourcePath ?? '')
     ) {
-        externalizeLargeCodexToolResults(source, id);
+        externalizeLargeCodexToolResults(source, id, ports.toolResults);
     }
     const json = normalizeImportedTask(source, new Map([[entry.id, id]]), workspace);
     const existing = target?.chat_context.messages;
@@ -378,7 +474,7 @@ async function importSession(entry: TaskImportEntry, manager: TaskManagerState, 
     const mode = prior && levels.indexOf(prior) > levels.indexOf(requested) ? prior : requested;
     const makeTask = (level: Mode) => {
         const messages = level === available ? full : projectMessages(full, level);
-        return deserializeTaskData({ ...json, chat_context: { ...json.chat_context, messages } }, manager);
+        return ports.createTask({ ...json, chat_context: { ...json.chat_context, messages } }, manager);
     };
     const incoming = makeTask(mode);
     const next = incoming.chat_context.messages;
@@ -396,7 +492,7 @@ async function importSession(entry: TaskImportEntry, manager: TaskManagerState, 
         transcript: projected.hash
     };
     if (!target || !existing) {
-        await commitCodexTask(manager, incoming);
+        await commitCodexTask(ports, manager, incoming);
         return 'created';
     }
 
@@ -428,7 +524,7 @@ async function importSession(entry: TaskImportEntry, manager: TaskManagerState, 
     }
     const updated = new Date();
     const snapshot = {
-        ...target.toJSON(),
+        ...(target.toJSON() as TaskJson),
         chat_context: incoming.chat_context.toJSON(),
         updated_at: updated,
         codexImport: incoming.codexImport
@@ -443,14 +539,15 @@ async function importSession(entry: TaskImportEntry, manager: TaskManagerState, 
     return enrich ? 'enriched' : 'appended';
 }
 
-const pending = new WeakMap<TaskManagerState, Promise<void>>();
+const pending = new WeakMap<object, Promise<void>>();
 
-export async function migrate(
+export async function migrateCodex(
     entries: TaskImportEntry[],
-    manager: TaskManagerState,
+    manager: CodexTaskManagerView,
     workspace: string,
-    tools: boolean | 'compact'
-) {
+    tools: Mode,
+    ports: CodexMigrationPorts
+): Promise<CodexMigrationReport> {
     const previous = pending.get(manager);
     let release!: () => void;
     pending.set(
@@ -461,7 +558,7 @@ export async function migrate(
     );
     await previous;
     try {
-        const report = {
+        const report: CodexMigrationReport = {
             created: 0,
             appended: 0,
             enriched: 0,
@@ -474,26 +571,20 @@ export async function migrate(
         };
         for (const entry of entries) {
             if (entry.kind === 'skill') {
-                const result = await importSkill(entry, workspace);
+                const result = await importSkill(entry, workspace, ports);
                 report[result]++;
             } else if (entry.id.startsWith('memory_')) {
                 const { content } = await entry.readJson();
-                const store = FactorialMemoryStore.getInstance(workspace);
-                const result = await store.importCodexMemory(
-                    canonical(entry.sourcePath!),
-                    entry.project!,
-                    entry.name,
+                const result = await ports.importMemory({
+                    workspace,
+                    sourcePath: canonical(entry.sourcePath!),
+                    project: entry.project!,
+                    name: entry.name,
                     content
-                );
+                });
                 report[result]++;
             } else {
-                const result = await importSession(
-                    entry,
-                    manager,
-                    workspace,
-                    tools === 'compact' ? 'compact' : tools ? 'full' : 'text'
-                );
-                report[result]++;
+                report[await importSession(entry, manager, workspace, tools, ports)]++;
             }
         }
         return report;

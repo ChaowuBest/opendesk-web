@@ -20,6 +20,7 @@ OpenDesk 是一个基于 Electron 的全能型 AI 工作站，同时提供 CLI �
 
 - 如果是定位 OpenDesk 的 bug，那么尽可能通过设计新的单元测试来复现这些问题，不要仅靠猜测。同样地，修复完 bug 之后要用你的单元测试进行回归，确保问题真正得到了解决；
 - 在新特性的开发过程中要使用测试用例先行 (Test-Driven Development) 的模式;
+- 从模块位置推导文件路径时，一律用 `fileURLToPath(new URL('...', import.meta.url))`，不要用 `URL.pathname`：后者返回百分号编码后的路径，而 CI 工作目录含空格（如 `oh-robot opendesk CI@build-3435`），会被编码成 `%20` 而拼出并不存在的路径。本地路径无空格时不会暴露该问题，所以改动这类代码后应当在含空格的路径下（例如 `git worktree add "/tmp/od ci check"` 后把改动拷进去）实际跑一次对应测试来确认；
 
 ### 代码审视
 

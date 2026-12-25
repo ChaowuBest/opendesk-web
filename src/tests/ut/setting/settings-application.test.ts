@@ -17,15 +17,20 @@ const onNetworkConfigChanged = jest.fn<() => Promise<void>>();
 const reloadTelemetry = jest.fn<() => Promise<void>>();
 const setDebugMode = jest.fn();
 const warn = jest.fn();
+const getApplication = jest.fn();
+const isApplicationDisabled = jest.fn(() => false);
 jest.unstable_mockModule('../../../main/applications/registry.js', () => ({
-    ApplicationRegistry: { callWorker },
+    ApplicationRegistry: { callWorker, getApplication },
     notifyWorkerSettingUpdate
+}));
+jest.unstable_mockModule('../../../common/features/manager.js', () => ({
+    getFeatureManager: () => ({ isApplicationDisabled })
 }));
 jest.unstable_mockModule('../../../main/aikernel/llm.js', () => ({ LLM: { clearAdapterCache } }));
 jest.unstable_mockModule('../../../main/utils/proxy-env.js', () => ({ onNetworkConfigChanged }));
 jest.unstable_mockModule('../../../main/telemetry/index.js', () => ({ reloadTelemetry }));
 jest.unstable_mockModule('../../../main/utils/logger.js', () => ({ logger: { warn }, setDebugMode }));
-const { saveSettingObject, saveModelSettings, importQuickPassConfiguration } =
+const { saveSettingObject, saveModelSettings, importQuickPassConfiguration, completeAgentMigration } =
     await import('../../../main/applications/settings/service.js');
 
 describe('shared settings application', () => {
@@ -458,4 +463,74 @@ test('Electron adds resolved locale to the shared save result and supplies the t
         data: { resolved_locale: 'zh-cn' }
     });
     expect(applyTheme).toHaveBeenCalledTimes(1);
+});
+
+describe('completeAgentMigration', () => {
+    beforeEach(() => {
+        jest.clearAllMocks();
+        isApplicationDisabled.mockReturnValue(false);
+        getApplication.mockReset();
+        callWorker.mockResolvedValue({ status: 'ok' });
+    });
+
+    test('refreshes skill runtime in main, subscribers and worker without rewriting settings.json', async () => {
+        const refresh = jest.fn(async () => ({ count: 1, errors: [] }));
+        const sendEventToSubscribers = jest.fn();
+        getApplication.mockReturnValue({ refresh, sendEventToSubscribers });
+        const save = jest.spyOn(Setting.getInstance(), 'save');
+
+        const result = await completeAgentMigration({ skills: true });
+        expect(result).toEqual({ status: 'ok' });
+        expect(getApplication).toHaveBeenCalledWith('skillmgr');
+        expect(refresh).toHaveBeenCalledTimes(1);
+        expect(sendEventToSubscribers).toHaveBeenCalledWith('skillsChanged');
+        expect(callWorker).toHaveBeenCalledWith('skillmgr', 'refresh');
+        expect(save).not.toHaveBeenCalled();
+        save.mockRestore();
+    });
+
+    test('skips refresh when no skills were imported, skillmgr is disabled or not registered', async () => {
+        expect(await completeAgentMigration({ skills: false })).toEqual({ status: 'ok' });
+        expect(getApplication).not.toHaveBeenCalled();
+        expect(callWorker).not.toHaveBeenCalled();
+
+        isApplicationDisabled.mockReturnValue(true);
+        expect(await completeAgentMigration({ skills: true })).toEqual({ status: 'ok' });
+        expect(getApplication).not.toHaveBeenCalled();
+
+        isApplicationDisabled.mockReturnValue(false);
+        getApplication.mockReturnValue(undefined);
+        expect(await completeAgentMigration({ skills: true })).toEqual({ status: 'ok' });
+        expect(callWorker).not.toHaveBeenCalled();
+    });
+
+    test('rejects invalid payload and keeps already-imported data successful when refresh throws', async () => {
+        expect(await completeAgentMigration({ skills: 'yes' })).toMatchObject({ status: 'error' });
+        expect(getApplication).not.toHaveBeenCalled();
+
+        const refresh = jest.fn(() => {
+            throw new Error('refresh failed');
+        });
+        getApplication.mockReturnValue({ refresh, sendEventToSubscribers: jest.fn() });
+        expect(await completeAgentMigration({ skills: true })).toEqual({ status: 'ok' });
+        expect(warn).toHaveBeenCalled();
+        expect(callWorker).toHaveBeenCalledWith('skillmgr', 'refresh');
+    });
+
+    test('does not keep the migration waiting when the skill worker never replies', async () => {
+        getApplication.mockReturnValue({
+            refresh: jest.fn(async () => ({ count: 1, errors: [] })),
+            sendEventToSubscribers: jest.fn()
+        });
+        callWorker.mockReturnValue(new Promise(() => {}));
+        jest.useFakeTimers();
+        try {
+            const pending = completeAgentMigration({ skills: true });
+            await jest.advanceTimersByTimeAsync(10_000);
+            expect(await pending).toEqual({ status: 'ok' });
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('no reply in 10000ms'));
+        } finally {
+            jest.useRealTimers();
+        }
+    });
 });
