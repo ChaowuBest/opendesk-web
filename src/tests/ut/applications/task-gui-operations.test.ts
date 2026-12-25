@@ -77,6 +77,11 @@ function fixture() {
             return 0;
         })
     };
+    const taskView = {
+        getWorkspaceDefaultMode: jest.fn((workspace: string): string | undefined =>
+            workspace === '/workspace' ? 'plan' : undefined
+        )
+    };
     const manager = {
         createTask: jest.fn(() => {
             events.push('create');
@@ -85,18 +90,18 @@ function fixture() {
         publishTaskListUpdate: jest.fn(() => {
             events.push('publish');
         }),
+        taskView,
         getTask: jest.fn(() => task),
         refreshLazyTaskSystemPrompt: jest.fn(async () => {
             events.push('lazy');
         })
     };
     const host = {
-        currentModeId: 'plan',
         defaultExecutionNodeId: '',
         permissionPromptFactory: jest.fn(() => ({ host: true })),
         createInteractionToolset: jest.fn(() => ({ tools: true }))
     };
-    return { task, manager, host };
+    return { task, manager, host, taskView };
 }
 
 describe('shared GUI task operations', () => {
@@ -151,11 +156,9 @@ describe('shared GUI task operations', () => {
         expect(events).toEqual([]);
     });
 
-    test('reads the live current mode after the application readiness barrier settles', async () => {
-        const { manager, host } = fixture();
-        let currentMode = 'standard';
-        const readMode = jest.fn(() => currentMode);
-        Object.defineProperty(host, 'currentModeId', { get: readMode });
+    test('reads the live workspace default mode after the application readiness barrier settles', async () => {
+        const { manager, host, taskView } = fixture();
+        taskView.getWorkspaceDefaultMode.mockReturnValueOnce('standard');
         let ready!: () => void;
         ensureFullyLoaded.mockImplementationOnce(
             () =>
@@ -165,12 +168,22 @@ describe('shared GUI task operations', () => {
         );
         const pending = createGuiTask(manager as unknown as TaskManagerState, {}, host as never);
         expect(manager.createTask).not.toHaveBeenCalled();
-        expect(readMode).not.toHaveBeenCalled();
-        currentMode = 'plan';
+        expect(taskView.getWorkspaceDefaultMode).not.toHaveBeenCalled();
         ready();
         expect(await pending).toEqual({ status: 'ok', data: 'task-1' });
-        expect(readMode).toHaveBeenCalledTimes(1);
-        expect(createForMode).toHaveBeenCalledWith('/workspace', plan);
+        expect(taskView.getWorkspaceDefaultMode).toHaveBeenCalledWith('/workspace');
+        expect(createForMode).toHaveBeenCalledWith('/workspace', standard);
+    });
+
+    test('uses standard mode when the workspace has no recorded default mode', async () => {
+        const { task, manager, host, taskView } = fixture();
+        taskView.getWorkspaceDefaultMode.mockReturnValueOnce(undefined);
+        expect(await createGuiTask(manager as unknown as TaskManagerState, {}, host as never)).toEqual({
+            status: 'ok',
+            data: 'task-1'
+        });
+        expect(createForMode).toHaveBeenCalledWith('/workspace', standard);
+        expect(task).toMatchObject({ activeModeId: 'standard', allowedTools: ['read'] });
     });
 
     test('retains the existing default-node fallback and legacy string mode input', async () => {

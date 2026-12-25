@@ -1084,7 +1084,8 @@ const registerModeAPIHandlers = () => {
         setCurrentModeId: (modeId) => {
             _currentElectronModeId = modeId;
         },
-        getPermissionPromptProvider: () => electronPlatform.createPermissionPromptProvider()
+        getPermissionPromptProvider: () => electronPlatform.createPermissionPromptProvider(),
+        getWorkspace: () => Setting.getInstance().getEffectiveWorkspace()
     });
 };
 
@@ -1163,9 +1164,6 @@ const registerTaskManagerAPIHandlers = () => {
             globalState.taskManagerState,
             { taskName },
             {
-                get currentModeId() {
-                    return _currentElectronModeId;
-                },
                 permissionPromptFactory: () => electronPlatform.createPermissionPromptProvider(),
                 createInteractionToolset: (task) => getPlatform().createInteractionToolset(task),
                 resolveWorkspace: () => workspace

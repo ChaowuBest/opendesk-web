@@ -142,9 +142,6 @@ export function registerTaskManagerHandlers(
 
     register('taskManager:createTask', async (_event, rawOptions) => {
         return createGuiTask(globalState.taskManagerState, rawOptions, {
-            get currentModeId() {
-                return handlerOptions.getCurrentModeId();
-            },
             defaultExecutionNodeId: globalState.getDefaultExecutionNodeId(),
             permissionPromptFactory: () => handlerOptions.getPermissionPromptProvider(),
             createInteractionToolset: (task) => getPlatform().createInteractionToolset(task)
@@ -293,6 +290,9 @@ export function registerTaskManagerHandlers(
         }
 
         if (typeof subscriptionId === 'string') handlerOptions.renewTaskViewHeartbeat?.(task, event, subscriptionId);
+        // 任务模式由懒加载 harness 初始化器按「任务自身记录的模式 → 工作空间默认模式 → 进程当前模式」
+        // 解析（见 TaskManagerState.setupLazyHarnessInit），加载时不再强制切到工作空间默认模式，
+        // 否则会覆盖任务级模式记忆。
         return task.withTaskMemoryRetained(async () => {
             await globalState.taskManagerState.refreshLazyTaskSystemPrompt(task);
             task.ensureValidModelOrFallback();

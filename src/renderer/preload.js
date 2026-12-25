@@ -1925,6 +1925,14 @@ if (shouldExposeMainWindowAPIs()) {
             }
             return result.data;
         },
+        getWorkspaceDefaultMode: async (workspace) => {
+            const result = await ipcRenderer.invoke('mode:getWorkspaceDefaultMode', workspace);
+            if (result.status !== 'ok') {
+                console.error('getting workspace default mode failed', result.message);
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
         onModeChanged: (callback) => modeDispatchers.changed.subscribe((modeId) => callback(modeId)),
         onTaskModeChanged: (callback) =>
             modeDispatchers.taskModeChanged.subscribe((taskId, modeId) => callback(taskId, modeId))

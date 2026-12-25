@@ -21,6 +21,8 @@ describe('OpenDesk ACP task modes', () => {
                 task.disabledTools = mode.disabledTools;
             }),
             clearLazyTaskSystemPromptRefresh: jest.fn(),
+            save: jest.fn(),
+            notifyTaskModeChanged: jest.fn(),
             toolsetProvider: {
                 listAvailableToolsets: jest.fn(async () => [])
             }

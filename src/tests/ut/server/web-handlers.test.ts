@@ -992,9 +992,18 @@ describe('WebServerChannel disconnect & web core handlers', () => {
         expect(electronBuildTime.status).toBe('ok');
         expect(typeof electronBuildTime.data.time).toBe('string');
 
+        // 任务模式变化（含渠道/办公等非 GUI 切换路径）要广播给渲染端
+        const taskManagerState = GlobalState.getInstance().taskManagerState;
+        taskManagerState.notifyTaskModeChanged('task-mode', 'plan');
+        expect(broadcast).toHaveBeenCalledWith('mode:taskModeChanged', 'task-mode', 'plan');
+        broadcast.mockClear();
+
         for (const dispose of disposers.reverse()) {
             dispose();
         }
+        // 卸载后不再广播，避免残留监听器
+        taskManagerState.notifyTaskModeChanged('task-mode', 'solo');
+        expect(broadcast).not.toHaveBeenCalled();
         expect(ipcHandlers.size).toBe(0);
     });
 

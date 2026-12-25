@@ -556,6 +556,7 @@ export function createRendererBridge(
         getSupportedModes: () => invokeOk(channel, 'mode:getSupportedModes'),
         setCurrentMode: (modeId: string) => invokeOk(channel, 'mode:setCurrentMode', modeId),
         setTaskMode: (taskId: string, modeId: string) => invokeOk(channel, 'mode:setTaskMode', taskId, modeId),
+        getWorkspaceDefaultMode: (workspace?: string) => invokeOk(channel, 'mode:getWorkspaceDefaultMode', workspace),
         onModeChanged: (callback: (modeId: unknown) => void) => modeChangedDispatcher.subscribe(callback),
         onTaskModeChanged: (callback: (taskId: unknown, modeId: unknown) => void) =>
             taskModeChangedDispatcher.subscribe(callback)

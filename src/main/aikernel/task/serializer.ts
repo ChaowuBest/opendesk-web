@@ -100,6 +100,9 @@ export function serializeTask(task: TaskState): object {
         model: task.model,
         reasoningEffort: task.reasoningEffort,
         agentId: task.agentId ?? null,
+        // 任务级模式记忆：切换模式后由 persistLater() 落盘，重启时按任务自身模式恢复，
+        // 工作空间默认模式只作为新建任务与未记录模式的老任务的初始值。
+        activeModeId: task.activeModeId,
         custom_system_prompt: task.custom_system_prompt ?? null,
         current_locale: task.currentLocale ?? null,
         chat_context: task.chat_context.toJSON(),
@@ -263,6 +266,9 @@ function applyTaskJson(task: TaskState, task_json: any): void {
             : task_json.agentId === null
               ? undefined
               : AgentRegistry.getMainAgent().agentId;
+    // 老任务文件里没有 activeModeId：保持 undefined，由懒加载 harness 初始化器
+    // 回落到工作空间默认模式（或进程当前模式）。
+    task.activeModeId = typeof task_json.activeModeId === 'string' ? task_json.activeModeId : undefined;
     task.chat_context = ChatContext.assign(task_json.chat_context);
     task.inputQueue.restore(task_json.pending_user_inputs, task_json.returned_user_inputs);
     // A persisted in-flight request cannot resume after restart. Recover its unconsumed inputs as drafts.

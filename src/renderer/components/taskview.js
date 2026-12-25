@@ -7915,7 +7915,7 @@ class TaskView extends HTMLElement {
                         selected
                     );
                     this._syncInputTaskWorkspace();
-                    document.dispatchEvent(new CustomEvent('workspace-changed'));
+                    document.dispatchEvent(new CustomEvent('workspace-changed', { detail: { workspace: selected } }));
                 }
             };
             // 从任务状态获取 workspace
@@ -7960,7 +7960,7 @@ class TaskView extends HTMLElement {
                 selected
             );
             this._syncInputTaskWorkspace();
-            document.dispatchEvent(new CustomEvent('workspace-changed'));
+            document.dispatchEvent(new CustomEvent('workspace-changed', { detail: { workspace: selected } }));
         }
     }
 

@@ -13,6 +13,8 @@ import { TaskManagerState } from './tasks.js';
 
 class GlobalState {
     private static instance: GlobalState | null = null;
+    /** 挂起的 onInitialized 回调：实例尚未创建时排队，getInstance() 首次构建后冲刷。 */
+    private static _initListeners: ((state: GlobalState) => void)[] = [];
     taskManagerState: TaskManagerState;
 
     /**
@@ -89,9 +91,36 @@ class GlobalState {
                 console.info('creating new global state instance');
                 GlobalState.instance = new GlobalState();
             }
+            // 实例就绪后冲刷挂起的 onInitialized 回调，保持与直接调用 getInstance 等价
+            const pending = GlobalState._initListeners;
+            GlobalState._initListeners = [];
+            for (const listener of pending) {
+                try {
+                    listener(GlobalState.instance);
+                } catch (err) {
+                    console.warn(`global state init listener failed: ${(err as Error)?.message || String(err)}`);
+                }
+            }
         }
 
         return GlobalState.instance;
+    }
+
+    /**
+     * 注册全局状态就绪回调：实例已存在时立即执行，否则在首次 getInstance() 时执行。
+     * 供启动早期（GlobalState 刻意延后加载之前）注册的宿主回调拿到实例而不触发加载。
+     * @returns 取消注册（实例已就绪时为空操作）
+     */
+    static onInitialized(listener: (state: GlobalState) => void): () => void {
+        if (GlobalState.instance) {
+            listener(GlobalState.instance);
+            return () => undefined;
+        }
+        GlobalState._initListeners.push(listener);
+        return () => {
+            const index = GlobalState._initListeners.indexOf(listener);
+            if (index >= 0) GlobalState._initListeners.splice(index, 1);
+        };
     }
 
     static getCurrentInstance(): GlobalState | undefined {

@@ -32,7 +32,6 @@ export interface GuiCreateTaskOptions {
 }
 
 export interface GuiTaskHost {
-    currentModeId?: string | null;
     defaultExecutionNodeId?: string | null;
     /** 可选工作区覆盖：宿主不提供时沿用进程默认工作区（inspiration 场景任务需要落库到案例运行目录）。 */
     resolveWorkspace?(): string;
@@ -112,7 +111,9 @@ export function normalizeGuiCreateTaskOptions(raw: unknown): GuiCreateTaskOption
 
 /** GUI task creation owns business ordering; the host supplies interaction implementations only. */
 export async function createGuiTask(
-    manager: Pick<TaskManagerState, 'createTask' | 'publishTaskListUpdate'>,
+    manager: Pick<TaskManagerState, 'createTask' | 'publishTaskListUpdate'> & {
+        taskView?: { getWorkspaceDefaultMode(workspace: string): string | undefined };
+    },
     rawOptions: unknown,
     host: GuiTaskHost
 ): Promise<GuiTaskCreationResult> {
@@ -123,7 +124,9 @@ export async function createGuiTask(
 }
 
 async function initializeGuiTask(
-    manager: Pick<TaskManagerState, 'createTask' | 'publishTaskListUpdate'>,
+    manager: Pick<TaskManagerState, 'createTask' | 'publishTaskListUpdate'> & {
+        taskView?: { getWorkspaceDefaultMode(workspace: string): string | undefined };
+    },
     options: GuiCreateTaskOptions,
     host: GuiTaskHost
 ): Promise<GuiTaskCreationResult> {
@@ -139,7 +142,8 @@ async function initializeGuiTask(
     if (!options.creationId) task.idlePruneAllowed = false;
     const workspace = host.resolveWorkspace?.() ?? Setting.getInstance().getEffectiveWorkspace();
     const agent = AgentRegistry.getMainAgent();
-    const modeId = options.modeId || host.currentModeId;
+    // 工作空间已记录默认模式时跟随该模式；未记录（新工作空间）按 Agent 默认模式（标准模式）处理。
+    const modeId = options.modeId || manager.taskView?.getWorkspaceDefaultMode(workspace);
     const mode = agent.supportedModes().find((candidate) => candidate.id === modeId) ?? agent.getDefaultMode();
     try {
         task.harnessContext = await HarnessContext.createForMode(workspace, mode);
