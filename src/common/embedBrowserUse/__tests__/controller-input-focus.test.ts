@@ -170,10 +170,11 @@ describe('isolated click focuses text-entry controls (webview not focused)', () 
         // focus must happen and must precede the synthetic mouse events
         expect(recorded.focusCalls).toHaveLength(1);
         expect(recorded.focusCalls[0].el === document.querySelector('[data-od-ref="e180"]')).toBe(true);
-        const firstEventIdx = recorded.events.findIndex((e) => e.type === 'mousedown');
-        const focusIdx = recorded.script.indexOf('.focus(');
-        expect(focusIdx).toBeGreaterThanOrEqual(0);
-        expect(firstEventIdx).toBeGreaterThanOrEqual(0);
+        const focusCallIdx = recorded.script.indexOf('__odFocus(el);');
+        const firstMouseIdx = recorded.script.indexOf("new MouseEvent('mousedown'");
+        expect(focusCallIdx).toBeGreaterThanOrEqual(0);
+        expect(firstMouseIdx).toBeGreaterThanOrEqual(0);
+        expect(focusCallIdx).toBeLessThan(firstMouseIdx);
         // mousedown/mouseup/click all dispatched
         expect(recorded.events.map((e) => e.type)).toEqual(expect.arrayContaining(['mousedown', 'mouseup', 'click']));
     });
