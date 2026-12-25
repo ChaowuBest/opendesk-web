@@ -365,7 +365,8 @@ async function loadCandidate(
             integrity: candidate.integrity,
             pluginDir: loaded.rootDir,
             resources: loaded.resources,
-            source: candidate.source
+            source: candidate.source,
+            system: candidate.system
         });
         return undefined;
     } catch (error) {

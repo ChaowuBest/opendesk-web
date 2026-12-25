@@ -9,7 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import { resolveRootTaskId } from '../../../common/utils/taskRoot.js';
+import { normalizeWorkspace, resolveRootTaskId } from '../../../common/utils/taskRoot.js';
 import fs from 'fs';
 import path from 'path';
 import { logger } from '../../utils/logger.js';
@@ -18,6 +18,17 @@ import { atomicWriteFile } from '../../utils/temp.js';
 
 /** 任务列表的分组口径：按时间（置顶/今天/更早）或按工作空间。 */
 export type TaskViewMode = 'time' | 'workspace';
+
+/**
+ * 工作空间的元数据。一个工作空间对应一个项目，后续"项目"概念（名称、图标、运行配置等）
+ * 往这里扩展，而不是给每个新字段单独开一个顶层映射。
+ *
+ * 字段缺省表示未记录，读取方按各自的标准行为处理（例如 default_mode 缺省即标准模式）。
+ */
+export interface Project {
+    /** 在该工作空间新建/加载任务时使用的默认模式 id。 */
+    default_mode?: string;
+}
 
 /**
  * 用户对任务列表的视图偏好，落盘在配置目录的 task_view.json。
@@ -72,6 +83,12 @@ interface TaskViewData {
      * 与折叠状态一样不能落到 TaskState 上：fork / 导出 / 索引重建都不该带视图口径。
      */
     default_view?: TaskViewMode;
+    /**
+     * 归一化后的工作空间路径 → 该工作空间的项目元数据。
+     * 用户在任务内或首页手动切换模式时写入 default_mode，新建任务与加载已有任务时按任务
+     * 所在工作空间读取。未记录的工作空间按标准模式处理。
+     */
+    projects?: Record<string, Project>;
 }
 
 const TASK_VIEW_FILE = 'task_view.json';
@@ -95,6 +112,34 @@ function uniqueStrings(raw: unknown): string[] {
         result.push(id);
     }
     return result;
+}
+
+function isProject(raw: unknown): raw is Project {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+    const { default_mode } = raw as Record<string, unknown>;
+    return default_mode === undefined || typeof default_mode === 'string';
+}
+
+function isProjectMap(raw: unknown): raw is Record<string, Project> {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+    return Object.entries(raw).every(([workspace, project]) => typeof workspace === 'string' && isProject(project));
+}
+
+function normalizeProjects(raw: unknown): Record<string, Project> | undefined {
+    if (!isProjectMap(raw)) return undefined;
+    const result: Record<string, Project> = {};
+    for (const [workspace, project] of Object.entries(raw)) {
+        const key = normalizeWorkspace(workspace);
+        if (!key) continue;
+        // 按已记录的字段整体保留，不要按已知字段重建：Project 增加字段后，
+        // 新字段（含其他实现写入的未知字段）都要能原样读回，否则会在加载时被静默丢弃。
+        const normalized = { ...project };
+        if (!normalized.default_mode) delete normalized.default_mode;
+        // 空条目（没有任何已记录字段）不算一条记录
+        if (Object.keys(normalized).length === 0) continue;
+        result[key] = normalized;
+    }
+    return Object.keys(result).length > 0 ? result : undefined;
 }
 
 type TaskParents = ReadonlyMap<string, string | null | undefined>;
@@ -175,6 +220,19 @@ export class TaskView {
         return this._data.default_view;
     }
 
+    /** 工作空间对应的项目元数据；undefined 表示该工作空间还没有记录。 */
+    getProject(workspace: string): Project | undefined {
+        const key = normalizeWorkspace(workspace);
+        if (!key) return undefined;
+        const project = this._data.projects?.[key];
+        return project ? { ...project } : undefined;
+    }
+
+    /** 工作空间记录的默认模式；undefined 表示未记录，调用方按标准模式处理。 */
+    getWorkspaceDefaultMode(workspace: string): string | undefined {
+        return this.getProject(workspace)?.default_mode;
+    }
+
     isFavorited(taskId: string): boolean {
         return this._data.favorited_tasks.includes(taskId);
     }
@@ -207,7 +265,8 @@ export class TaskView {
             (data.collapsed_workspace_groups === undefined || Array.isArray(data.collapsed_workspace_groups)) &&
             (data.collapsed_pinned === undefined || typeof data.collapsed_pinned === 'boolean') &&
             (data.archived_tasks === undefined || Array.isArray(data.archived_tasks)) &&
-            (data.default_view === undefined || data.default_view === 'time' || data.default_view === 'workspace');
+            (data.default_view === undefined || data.default_view === 'time' || data.default_view === 'workspace') &&
+            (data.projects === undefined || isProjectMap(data.projects));
         if (!this._isAvailable) {
             this._data = { favorited_tasks: [] };
             logger.warn(`invalid data in ${TASK_VIEW_FILE}`);
@@ -227,6 +286,8 @@ export class TaskView {
         if (data.default_view === 'time' || data.default_view === 'workspace') {
             this._data.default_view = data.default_view;
         }
+        const projects = normalizeProjects(data.projects);
+        if (projects) this._data.projects = projects;
         return true;
     }
 
@@ -427,6 +488,27 @@ export class TaskView {
     async saveDefaultView(view: TaskViewMode): Promise<boolean> {
         if (!this._isAvailable || (view !== 'time' && view !== 'workspace')) return false;
         return this._enqueueWrite((filePath) => this._persist(filePath, { ...this._data, default_view: view }));
+    }
+
+    /**
+     * 记录某个工作空间的默认模式（用户在任务内或首页切换模式时调用）。
+     *
+     * 与视图偏好共用写入队列，避免并发落盘互相覆盖；内容未变化时不写盘。
+     * 未记录的工作空间由读取方按标准模式处理。
+     *
+     * @returns 是否写盘成功
+     */
+    async setWorkspaceDefaultMode(workspace: string, modeId: string): Promise<boolean> {
+        const key = normalizeWorkspace(workspace);
+        if (!this._isAvailable || !key || !modeId) return false;
+        if (this._data.projects?.[key]?.default_mode === modeId) return true;
+        return this._enqueueWrite((filePath) => {
+            const projects = {
+                ...(this._data.projects ?? {}),
+                [key]: { ...(this._data.projects?.[key] ?? {}), default_mode: modeId }
+            };
+            return this._persist(filePath, { ...this._data, projects });
+        });
     }
 
     /**

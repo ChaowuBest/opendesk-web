@@ -11,16 +11,19 @@
 
 import type { IpcMain } from 'electron';
 import { z } from 'zod';
+import { hasPluginInspirationChannelProvider, listPluginInspirationChannels } from './channels.js';
 import { InspirationService, InspirationError } from './prepare.js';
 import { setInspirationPreviewCases } from './preview-protocol.js';
 import { ApplicationRegistry } from '../registry.js';
 import { AgentRegistry } from '../../aikernel/agents/registry.js';
 import { SkillRegistry } from '../../aikernel/skill.js';
 import type { TaskManagerState } from '../../aikernel/task/manager.js';
-import { InspirationCommunityCaseCardSchema } from './common.js';
+import { InspirationCommunityCaseCardSchema, isPluginInspirationChannelId } from './common.js';
 import type { InspirationCase, InspirationCommunityCaseCard, InspirationCommunityCaseEntry } from './common.js';
 import {
     loadCommunityCatalog,
+    pluginCommunityChannelCacheFile,
+    prunePluginCommunityChannelCaches,
     INSPIRATION_COMMUNITY_CATALOG_URL,
     type CommunityDownloadState,
     type CommunityInspirationStore,
@@ -59,6 +62,8 @@ export interface InspirationElectronOptions {
      * 未提供时一律按官方渠道加载（CLI/单测可不接）；渠道不存在或已禁用时返回 undefined。
      */
     resolveChannelSource?: (channelId?: string) => InspirationChannelSource | undefined;
+    /** 插件仓库的清单缓存目录；未提供时仅使用内存缓存 */
+    communityChannelCacheDirectory?: string;
     /** 清单拉取与案例下载用的 fetch；主进程注入带代理配置的 platform fetch */
     communityFetch?: typeof fetch;
     /** 社区清单加载器；默认请求线上清单，测试可注入桩 */
@@ -210,17 +215,43 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
     );
 
     const communityStore = options.communityStore;
+    const findPluginChannel = (channelId: string) =>
+        listPluginInspirationChannels().find((channel) => channel.id === channelId);
+    /** 插件仓库的清单缓存文件：按渠道 id 的哈希区分，地址变化即换文件 */
+    const pluginChannelCacheFile = (channel: { id: string; url: string }): string | undefined => {
+        const cacheDirectory = options.communityChannelCacheDirectory;
+        if (!cacheDirectory) return undefined;
+        return pluginCommunityChannelCacheFile(cacheDirectory, channel.id, channel.url);
+    };
+    /** 清理插件停用/卸载或地址变更后遗留的仓库清单缓存 */
+    const pruneStalePluginChannelCaches = (): void => {
+        const cacheDirectory = options.communityChannelCacheDirectory;
+        // provider 尚未注册（如 CLI/单测）时不清理，避免误删其它场景下仍有效的缓存
+        if (!cacheDirectory || !hasPluginInspirationChannelProvider()) return;
+        const activeCacheFiles = listPluginInspirationChannels()
+            .map((channel) => pluginChannelCacheFile(channel))
+            .filter((file): file is string => !!file);
+        prunePluginCommunityChannelCaches(cacheDirectory, activeCacheFiles);
+    };
     /**
      * 按渠道加载社区清单：channelId 缺省或指向官方渠道时用官方地址与官方缓存文件；
      * 注入了渠道解析时按解析结果加载（自定义渠道各有自己的地址与缓存文件）。
      */
     const loadCommunityCatalogEntries = (forceRefresh: boolean, channelId?: string) => {
+        pruneStalePluginChannelCaches();
         // 未注入渠道解析时按官方渠道加载（CLI/单测可不接）；
         // 注入后渠道被删除/禁用会得到 undefined——渲染层可能还握着旧页签，
         // 此时明确报错而不是悄悄回落到官方清单
-        const source = options.resolveChannelSource
-            ? options.resolveChannelSource(channelId)
-            : { url: INSPIRATION_COMMUNITY_CATALOG_URL, cacheFile: options.communityCatalogCacheFile };
+        let source: InspirationChannelSource | undefined;
+        if (isPluginInspirationChannelId(channelId)) {
+            const channel = findPluginChannel(channelId);
+            if (!channel) throw new InspirationError('invalidRequest');
+            source = { url: channel.url, cacheFile: pluginChannelCacheFile(channel) };
+        } else {
+            source = options.resolveChannelSource
+                ? options.resolveChannelSource(channelId)
+                : { url: INSPIRATION_COMMUNITY_CATALOG_URL, cacheFile: options.communityCatalogCacheFile };
+        }
         if (!source) throw new InspirationError('invalidRequest');
         return (options.communityCatalogLoader ?? loadCommunityCatalog)({
             catalogUrl: source.url,
@@ -267,9 +298,11 @@ export function registerInspirationHandlers(options: InspirationElectronOptions)
             } catch {
                 throw new InspirationError('invalidRequest');
             }
-            // 渠道归属只用于页签过滤展示，不做存在性校验：
-            // 灵感页可能握着刚被删除渠道的旧卡片，下载本身按清单条目执行即可
-            const installChannelId = typeof channelId === 'string' && channelId.trim() ? channelId.trim() : undefined;
+            const installChannelId = typeof channelId === 'string' ? channelId.trim() || undefined : undefined;
+            // 插件停用后拒绝其旧卡片发起新下载；用户配置渠道沿用原来的下载行为。
+            if (isPluginInspirationChannelId(installChannelId) && !findPluginChannel(installChannelId)) {
+                throw new InspirationError('invalidRequest');
+            }
             const active = communityStore
                 .listDownloads()
                 .some(

@@ -508,7 +508,7 @@ function exposeTaskManagerAPI() {
             }
             return result.data;
         },
-        previewTaskImport: async (mode) => {
+        previewTaskImport: async (mode = undefined) => {
             const result = await ipcRenderer.invoke('taskManager:previewTaskImport', mode);
             if (result.status !== 'ok') throw new Error(result.message);
             return result.data;
@@ -516,7 +516,7 @@ function exposeTaskManagerAPI() {
         discardTaskImport: async (token) => {
             await ipcRenderer.invoke('taskManager:discardTaskImport', token);
         },
-        importTaskBundle: async (token, selectedIds, workspace, tools) => {
+        importTaskBundle: async (token, selectedIds, workspace = undefined, tools = undefined) => {
             const result = await ipcRenderer.invoke(
                 'taskManager:importTaskBundle',
                 token,
@@ -1921,6 +1921,14 @@ if (shouldExposeMainWindowAPIs()) {
             const result = await ipcRenderer.invoke('mode:setTaskMode', taskId, modeId);
             if (result.status !== 'ok') {
                 console.error('setting task mode failed', result.message);
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
+        getWorkspaceDefaultMode: async (workspace) => {
+            const result = await ipcRenderer.invoke('mode:getWorkspaceDefaultMode', workspace);
+            if (result.status !== 'ok') {
+                console.error('getting workspace default mode failed', result.message);
                 throw new Error(result.message);
             }
             return result.data;

@@ -68,6 +68,12 @@ export const INSPIRATION_COMMUNITY_CATALOG_PATH_ENV = 'OPENDESK_INSPIRATION_COMM
 /** 断网兜底用的缓存文件名（放在应用数据目录下）；官方来源沿用，见 wiring.ts */
 export const INSPIRATION_COMMUNITY_CATALOG_CACHE_FILE = 'catalog-cache.json';
 
+/** 灵感来源清单缓存目录名（相对应用数据目录） */
+const COMMUNITY_CATALOG_CACHE_DIRECTORY = 'community-catalog-cache';
+
+/** 插件仓库缓存文件名：`plugin-` 命名空间 + 插件渠道 id 的 sha256 哈希 + 清单地址短哈希 */
+const PLUGIN_CHANNEL_CACHE_PATTERN = /^plugin-[0-9a-f]{64}-[0-9a-f]{8}\.json$/;
+
 /**
  * 自定义灵感社区来源的清单缓存文件：文件名带上清单地址的短哈希。
  *
@@ -79,7 +85,38 @@ export function customCommunityChannelCacheFile(dataDirectory: string, channelId
     // 渠道 id 来自用户配置，收敛到安全字符集，避免被当成路径分隔符用
     const safeName = channelId.replaceAll(/[^A-Za-z0-9._-]+/g, '_') || 'channel';
     const digest = createHash('sha1').update(url).digest('hex').slice(0, 8);
-    return path.join(dataDirectory, 'community-catalog-cache', `${safeName}-${digest}.json`);
+    return path.join(dataDirectory, COMMUNITY_CATALOG_CACHE_DIRECTORY, `${safeName}-${digest}.json`);
+}
+
+/** 插件仓库的清单缓存文件：渠道 id 以哈希落到 `plugin-` 命名空间，便于与用户渠道缓存区分和回收 */
+export function pluginCommunityChannelCacheFile(dataDirectory: string, channelId: string, url: string): string {
+    const cacheKey = `plugin-${createHash('sha256').update(channelId).digest('hex')}`;
+    return customCommunityChannelCacheFile(dataDirectory, cacheKey, url);
+}
+
+/**
+ * 清理已失效插件仓库的清单缓存：插件停用/卸载或仓库地址变化后，
+ * 旧缓存文件不会再被查到，留着只会在数据目录里越堆越多。
+ *
+ * @param activeCacheFiles 当前仍生效的插件仓库缓存文件路径
+ */
+export function prunePluginCommunityChannelCaches(dataDirectory: string, activeCacheFiles: Iterable<string>): void {
+    const cacheDirectory = path.join(dataDirectory, COMMUNITY_CATALOG_CACHE_DIRECTORY);
+    const keep = new Set(Array.from(activeCacheFiles, (file) => path.basename(file)));
+    let names: string[];
+    try {
+        names = fs.readdirSync(cacheDirectory);
+    } catch {
+        return;
+    }
+    for (const name of names) {
+        if (!PLUGIN_CHANNEL_CACHE_PATTERN.test(name) || keep.has(name)) continue;
+        try {
+            fs.rmSync(path.join(cacheDirectory, name), { force: true });
+        } catch (error) {
+            logger.warn(`[inspiration] failed to remove stale plugin catalog cache ${name}: ${toErrorMessage(error)}`);
+        }
+    }
 }
 
 const FETCH_TIMEOUT_MS = 15000;

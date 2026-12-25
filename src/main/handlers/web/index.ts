@@ -37,6 +37,7 @@ export { registerWebUploadRoutes, type WebUploadRoutesOptions } from './uploads.
 
 export interface WebHandlersOptions {
     getPermissionPromptProvider: () => PermissionPromptProvider;
+    getWorkspace?: () => string;
 }
 
 export function registerWebHandlers(channel: ServerChannel, options: WebHandlersOptions): () => void {
@@ -56,7 +57,8 @@ export function registerWebHandlers(channel: ServerChannel, options: WebHandlers
             setCurrentModeId: (modeId) => {
                 currentModeId = modeId;
             },
-            getPermissionPromptProvider: options.getPermissionPromptProvider
+            getPermissionPromptProvider: options.getPermissionPromptProvider,
+            getWorkspace: options.getWorkspace
         }),
         registerTaskManagerHandlers(channel, {
             getCurrentModeId: () => currentModeId,

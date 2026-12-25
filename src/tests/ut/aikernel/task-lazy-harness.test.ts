@@ -10,6 +10,9 @@ import { TaskManagerState, TaskState } from '../../../main/aikernel/states/tasks
 import { applyPersistentPermissionAllowForTask } from '../../../main/aikernel/task/permission.js';
 import { getTaskArtifactDirectory, setCustomOpendeskDirectory } from '../../../main/utils/setting.js';
 
+const { MAIN_AGENT_STANDARD_MODE } = await import('../../../main/aikernel/agents/main/modes/standard.js');
+const { MAIN_AGENT_SOLO_MODE } = await import('../../../main/aikernel/agents/main/modes/solo.js');
+
 let tempRootDir: string | undefined;
 let managers: TaskManagerState[] = [];
 
@@ -289,5 +292,35 @@ describe('lazy task harness initialization', () => {
         await expect(refreshLazyTaskSystemPrompt!.call(manager, task)).resolves.toBe(true);
         expect(buildSystemPrompt).toHaveBeenCalledWith();
         expect(task.chat_context.system_prompt?.content).toBe('system:test');
+    });
+
+    test('prefers the mode persisted on the task over the workspace default', async () => {
+        tempRootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opendesk-lazy-harness-'));
+        setCustomOpendeskDirectory(tempRootDir);
+
+        const manager = createManager();
+        const task = createTask(manager, 'task-own-mode', '/workspace/shared');
+        // 模拟从任务 JSON 恢复的任务级模式记忆
+        task.activeModeId = MAIN_AGENT_STANDARD_MODE.id;
+        await manager.taskView.setWorkspaceDefaultMode('/workspace/shared', MAIN_AGENT_SOLO_MODE.id);
+        await manager.setupLazyHarnessInit(MAIN_AGENT_STANDARD_MODE, '/workspace/shared', () => promptProvider);
+
+        manager.getTask(task.task_id);
+
+        expect(task.activeModeId).toBe(MAIN_AGENT_STANDARD_MODE.id);
+    });
+
+    test('falls back to the workspace default mode for tasks without a persisted mode', async () => {
+        tempRootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opendesk-lazy-harness-'));
+        setCustomOpendeskDirectory(tempRootDir);
+
+        const manager = createManager();
+        const task = createTask(manager, 'task-legacy-mode', '/workspace/shared');
+        await manager.taskView.setWorkspaceDefaultMode('/workspace/shared', MAIN_AGENT_SOLO_MODE.id);
+        await manager.setupLazyHarnessInit(MAIN_AGENT_STANDARD_MODE, '/workspace/shared', () => promptProvider);
+
+        manager.getTask(task.task_id);
+
+        expect(task.activeModeId).toBe(MAIN_AGENT_SOLO_MODE.id);
     });
 });

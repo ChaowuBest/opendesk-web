@@ -30,6 +30,7 @@ import type {
     PluginHookMap,
     PluginHookName,
     PluginHookRegistrationOptions,
+    PluginInspirationRegistryDefinition,
     PluginMcpRegistryDefinition,
     PluginRegistration,
     PluginSkillDefinition,
@@ -110,6 +111,8 @@ export interface ActivatePluginOptions {
     resources?: PluginStaticResources;
     /** 插件来源类型，由 discovery 阶段传入 */
     source?: PluginSourceKind;
+    /** 内置插件的 system 固定开关（只对 builtin 生效），用于限制仅系统插件可注册的贡献 */
+    system?: boolean;
 }
 
 export interface RecordPluginErrorOptions extends ActivatePluginOptions {
@@ -179,6 +182,8 @@ export interface VisiblePluginContribution<T> {
 
 interface ActivePlugin extends PluginHostEntry {
     key: string;
+    /** 内置插件的 system 固定开关（只对 builtin 生效）；不进入对外的 PluginHostEntry */
+    system: boolean;
     registrations: PluginRegistration[];
 }
 
@@ -232,6 +237,14 @@ function normalizeAppearanceTextInput(text: string | PluginLocalizedTextMap): st
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** 贡献定义上的唯一键：技能/MCP 等以 `name` 为准，注册表等仅声明 `id` 的定义回退到 `id`。 */
+function contributionName(definition: unknown): string | undefined {
+    if (!isRecord(definition)) return undefined;
+    if (typeof definition.name === 'string') return definition.name;
+    if (typeof definition.id === 'string') return definition.id;
+    return undefined;
 }
 
 function isValidToolParameters(parameters: unknown): parameters is ToolDefinition['parameters'] {
@@ -515,6 +528,7 @@ export class PluginHost {
     private readonly agents = new Map<string, ContributionRecord<AgentDefinition>>();
     private readonly skillRegistries = new Map<string, ContributionRecord<PluginSkillRegistryDefinition>>();
     private readonly mcpRegistries = new Map<string, ContributionRecord<PluginMcpRegistryDefinition>>();
+    private readonly inspirationRegistries = new Map<string, ContributionRecord<PluginInspirationRegistryDefinition>>();
     private readonly browserHints: BrowserHintRecord[] = [];
     private readonly channels = new Map<string, ChannelRecord>();
     private readonly applicationEvents: ApplicationEventRecord[] = [];
@@ -585,6 +599,10 @@ export class PluginHost {
     /** 列出插件贡献的 MCP 注册表；mcpmgr 据此合并出市场 tab 与搜索来源 */
     listMcpRegistries(): VisiblePluginContribution<PluginMcpRegistryDefinition>[] {
         return this.listContributions(this.mcpRegistries);
+    }
+
+    listInspirationRegistries(): VisiblePluginContribution<PluginInspirationRegistryDefinition>[] {
+        return this.listContributions(this.inspirationRegistries);
     }
 
     listBrowserHintPrefixes(): Array<{ pluginId: string; urlPrefix: string }> {
@@ -729,6 +747,7 @@ export class PluginHost {
         const entry: ActivePlugin = {
             key: id,
             id,
+            system: options.system === true,
             apiVersion: OPENDESK_PLUGIN_API_VERSION,
             origin: options.origin,
             source: options.source,
@@ -760,6 +779,7 @@ export class PluginHost {
         const entry: ActivePlugin = {
             key: plugin.id,
             id: plugin.id,
+            system: options.system === true,
             displayName: plugin.displayName,
             description: plugin.description,
             version: plugin.version,
@@ -1304,6 +1324,33 @@ export class PluginHost {
                     if (collides) throw new Error(`Plugin registry already registered: ${normalized.id}`);
                     return this.registerContribution(this.mcpRegistries, entry, normalized, normalized.id, track);
                 },
+                registerInspirationRegistry: (definition: PluginInspirationRegistryDefinition) => {
+                    // 灵感仓库会进入用户无法单独关闭的灵感页来源，只允许启停固定的 system 内置插件注册
+                    if (!entry.system) throw new Error(`plugin.inspiration_registry_system_only:${entry.id}`);
+                    addCapability('registry');
+                    if (!isRecord(definition)) throw new Error('plugin.registry_inspiration_invalid');
+                    const id = typeof definition.id === 'string' ? definition.id.trim() : '';
+                    if (!/^[a-zA-Z][a-zA-Z0-9._-]*$/.test(id)) throw new Error(`plugin.registry_id_invalid:${id}`);
+                    const label = typeof definition.label === 'string' ? definition.label.trim() : '';
+                    if (!label) throw new Error(`plugin.registry_label_invalid:${id}`);
+                    const catalogUrl =
+                        typeof definition.catalogUrl === 'string' ? URL.parse(definition.catalogUrl) : null;
+                    if (!catalogUrl || (catalogUrl.protocol !== 'http:' && catalogUrl.protocol !== 'https:')) {
+                        throw new Error(`plugin.registry_catalog_url_invalid:${id}`);
+                    }
+                    if (this.inspirationRegistries.has(`${entry.key}:${id}`)) {
+                        throw new Error(`Plugin registry already registered: ${id}`);
+                    }
+                    return this.registerContribution(
+                        this.inspirationRegistries,
+                        entry,
+                        { id, label, catalogUrl: catalogUrl.href },
+                        id,
+                        track,
+                        undefined,
+                        true
+                    );
+                },
                 registerModelProvider: (provider) => {
                     addCapability('registry');
                     const dispose = modelAuthRegistry.register(entry.id, provider);
@@ -1507,8 +1554,7 @@ export class PluginHost {
     ): PluginRegistration {
         // scopeAware: 仅约束同一插件内唯一（如 agent）；默认全局限定名唯一（如 skill/mcp/command）
         const collides = Array.from(records.values()).some(
-            (record) =>
-                (!scopeAware || record.pluginKey === entry.key) && (record.definition as { name: string }).name === name
+            (record) => (!scopeAware || record.pluginKey === entry.key) && contributionName(record.definition) === name
         );
         if (collides) throw new Error(`Plugin contribution already registered: ${name}`);
         const id = `${entry.key}:${name}`;
@@ -1551,8 +1597,9 @@ export class PluginHost {
     }
 
     private publicEntry(entry: ActivePlugin): PluginHostEntry {
-        const { key: _key, registrations: _registrations, ...result } = entry;
+        const { key: _key, system: _system, registrations: _registrations, ...result } = entry;
         void _key;
+        void _system;
         void _registrations;
         return {
             ...result,

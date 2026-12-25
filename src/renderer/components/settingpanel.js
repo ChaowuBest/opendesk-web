@@ -3449,12 +3449,14 @@ class SettingPanel extends HTMLElement {
         const fullPath = `${model.provider_name} / ${model.model_name}`;
         // data-od-longpress-drag：触摸长按满环后才进入拖动排序（圆环复用全局长按动画），
         // 手指滑动留给面板滚动；卡片上的按钮区域标 data-od-no-longpress，不参与长按
+        // 标签集中在标题下方的独立一行，不再挤占标题行：避免标签数量或文案长度
+        // 不同时把标题挤成多行，让卡片高度不随标签数波动
         return `
         <div class="sp-card sp-model-card" data-od-longpress-drag="1" data-model-index="${index}" data-model-alias="${escapeHtml(model.alias)}">
             <div class="sp-card-head">
                 <div class="sp-card-body">
-                    <div class="sp-card-title-row">
-                        <h3 class="sp-card-title" title="${escapeHtml(model.alias)}">${escapeHtml(model.alias)}</h3>
+                    <h3 class="sp-card-title" title="${escapeHtml(model.alias)}">${escapeHtml(model.alias)}</h3>
+                    <div class="sp-model-card-tags">
                         ${typeBadge}
                         ${modelType === 'chat' && effortLabel ? `<span class="sp-tag sp-tag-purple">${effortLabel}</span>` : ''}
                         ${ctxLabel ? `<span class="sp-tag sp-tag-blue">${ctxLabel} ctx</span>` : ''}
@@ -3479,10 +3481,11 @@ class SettingPanel extends HTMLElement {
         return modelType === 'embedding' || modelType === 'embed' ? 'embedding' : 'chat';
     }
 
+    /** 模型卡片上的类型标签用短文案（对话 / 嵌入），避免比同行的 ctx / out 标签宽出一截 */
     getModelTypeLabel(modelType) {
         return this.normalizeModelType(modelType) === 'embedding'
-            ? this._t('config.model.type.embedding')
-            : this._t('config.model.type.chat');
+            ? this._t('config.model.type.embedding.short')
+            : this._t('config.model.type.chat.short');
     }
 
     getModelsByType(type) {

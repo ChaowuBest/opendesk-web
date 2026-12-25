@@ -2401,7 +2401,11 @@ export class OpenDeskTUI {
                 child.activeModeId = taskMode.id;
                 child.allowedTools = taskMode.allowedTools;
                 child.disabledTools = taskMode.disabledTools;
+                // activeModeId 是持久化字段：继承模式变化的子任务也要落盘
+                child.persistLater();
             }
+            // activeModeId 是持久化字段：模式切换后落盘，重启时按任务自身模式恢复
+            task.persistLater();
             if (savedPrompt && context.permission) {
                 // 模式切换会生成新的权限引擎：按任务范围通知 provider 重评当前
                 // 弹窗与排队中的 ask 请求。provider 逐条用新引擎实测：全部 allow

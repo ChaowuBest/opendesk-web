@@ -166,6 +166,8 @@ export class TaskManagerState {
     private _backgroundTaskSweepTimer?: ReturnType<typeof setInterval>;
     private _onTaskMemoryReleased?: (taskId: string) => void;
     private _isTaskActiveInHost?: (taskId: string) => boolean;
+    /** 任务模式变化监听器：核心层不持有 ServerChannel，由宿主（handlers）订阅后转发到渲染端。 */
+    private readonly _taskModeChangedListeners = new Set<(taskId: string, modeId: string) => void>();
     /**
      * 任务列表的视图偏好（目前是置顶任务、工作空间分组折叠状态），与任务自身数据分开持久化到 task_view.json。
      * 每个进程通过自己的 manager 读取同一配置目录的偏好，只有 GUI 会写入。
@@ -346,9 +348,18 @@ export class TaskManagerState {
         this.setHarnessInitializer((task) => {
             if (task.harnessContext.workspace) return;
             const savedExecutionHost = task.harnessContext.executionHost;
-            const taskWorkspace = task.workspace || defaultWorkspace;
+            const taskWorkspace = task.getWorkspace() || defaultWorkspace;
             const taskAgent = task.getAgent();
-            const taskMode = taskAgent === mainAgent ? currentMode : task.getAgentMode();
+            const recordedModeId = this.taskView.getWorkspaceDefaultMode(taskWorkspace);
+            const recordedMode = recordedModeId
+                ? mainAgent.supportedModes().find((candidate) => candidate.id === recordedModeId)
+                : undefined;
+            // 任务自身记录的模式优先：activeModeId 已随任务 JSON 落盘，重启后恢复任务级记忆。
+            // 工作空间默认模式只对没有记录模式的老任务生效，最后才回落到进程当前模式。
+            const savedMode = task.activeModeId
+                ? mainAgent.supportedModes().find((candidate) => candidate.id === task.activeModeId)
+                : undefined;
+            const taskMode = taskAgent === mainAgent ? (savedMode ?? recordedMode ?? currentMode) : task.getAgentMode();
             const sharedBaseEnforcer = createSharedBaseEnforcer(taskWorkspace, taskAgent.agentId, taskMode);
             if (!sharedBaseEnforcer) {
                 task.harnessContext.workspace = taskWorkspace;
@@ -1892,6 +1903,24 @@ export class TaskManagerState {
                 (subscriber) =>
                     isSubscriberAvailable(subscriber) && !failedSubscriptionIds.has(subscriber.subscription_id)
             );
+        }
+    }
+
+    /** 订阅任务模式变化（供宿主向渲染端广播 mode:taskModeChanged，覆盖渠道/办公等非 GUI 切换路径）。 */
+    onTaskModeChanged(listener: (taskId: string, modeId: string) => void): () => void {
+        this._taskModeChangedListeners.add(listener);
+        return () => this._taskModeChangedListeners.delete(listener);
+    }
+
+    notifyTaskModeChanged(taskId: string, modeId: string): void {
+        for (const listener of this._taskModeChangedListeners) {
+            try {
+                listener(taskId, modeId);
+            } catch (err) {
+                logger.warn(
+                    `failed to notify task mode change for ${taskId}: ${(err as Error)?.message || String(err)}`
+                );
+            }
         }
     }
 

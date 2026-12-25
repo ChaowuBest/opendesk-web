@@ -14,6 +14,7 @@ import { AgentRegistry } from '../aikernel/agents/registry.js';
 import type { PermissionPromptProvider } from '../aikernel/security/permission.js';
 import { GlobalState } from '../aikernel/states/global.js';
 import { getSupportedModeSnapshot, selectGlobalMode, switchTaskMode } from '../aikernel/task/mode.js';
+import { Setting } from '../utils/setting.js';
 
 type ChannelInvokeHandler = (event: ChannelEvent, ...args: any[]) => unknown | Promise<unknown>;
 
@@ -21,6 +22,7 @@ export interface ModeHandlerOptions {
     getCurrentModeId: () => string | null;
     setCurrentModeId: (modeId: string | null) => void;
     getPermissionPromptProvider: () => PermissionPromptProvider;
+    getWorkspace?: () => string;
 }
 
 export function registerModeHandlers(channel: ServerChannel, handlerOptions: ModeHandlerOptions): () => void {
@@ -29,6 +31,32 @@ export function registerModeHandlers(channel: ServerChannel, handlerOptions: Mod
         channel.handle(name, handler as ChannelHandler);
         registeredChannels.push(name);
     };
+    const resolveWorkspace = () => handlerOptions.getWorkspace?.() ?? Setting.getInstance().getEffectiveWorkspace();
+    const taskView = () => GlobalState.getInstance().taskManagerState.taskView;
+    // 任务模式变化（含渠道/办公/ACP 等非 GUI 切换路径）转发给渲染端，
+    // 让已打开的任务视图实时更新模式指示。
+    // Electron 启动时先注册无状态 IPC 再恢复任务状态（GlobalState 延后加载），
+    // 这里必须用 onInitialized 延迟订阅，不能在注册时触发 getInstance() 的磁盘加载。
+    let unsubscribeTaskModeChanged: (() => void) | undefined;
+    const disposeInitialized = GlobalState.onInitialized((globalState) => {
+        unsubscribeTaskModeChanged = globalState.taskManagerState.onTaskModeChanged((taskId, modeId) => {
+            channel.broadcast('mode:taskModeChanged', taskId, modeId);
+        });
+    });
+
+    register('mode:getWorkspaceDefaultMode', (_event, workspace?: unknown) => {
+        try {
+            const target = typeof workspace === 'string' && workspace.length > 0 ? workspace : resolveWorkspace();
+            const recorded = taskView().getWorkspaceDefaultMode(target);
+            const agentDecl = AgentRegistry.getMainAgent();
+            const mode = recorded
+                ? agentDecl.supportedModes().find((candidate) => candidate.id === recorded)
+                : undefined;
+            return { status: 'ok', data: { modeId: mode?.id ?? null } };
+        } catch (err) {
+            return { status: 'error', message: String(err) };
+        }
+    });
 
     register('mode:getSupportedModes', () => {
         try {
@@ -52,6 +80,7 @@ export function registerModeHandlers(channel: ServerChannel, handlerOptions: Mod
             // 先保存成功状态，再广播；非法值和重复选择都不产生 changed 事件。
             handlerOptions.setCurrentModeId(selection.modeId);
             if (selection.changed) channel.broadcast('mode:changed', selection.modeId);
+            await taskView().setWorkspaceDefaultMode(resolveWorkspace(), selection.modeId);
 
             return { status: 'ok', data: selection.modeId };
         } catch (err) {
@@ -71,6 +100,7 @@ export function registerModeHandlers(channel: ServerChannel, handlerOptions: Mod
             if (!switched) {
                 return { status: 'error', message: `unknown mode: ${modeId}` };
             }
+            await taskView().setWorkspaceDefaultMode(task.getWorkspace() || resolveWorkspace(), modeId);
 
             return { status: 'ok', data: modeId };
         } catch (err) {
@@ -79,6 +109,8 @@ export function registerModeHandlers(channel: ServerChannel, handlerOptions: Mod
     });
 
     return () => {
+        disposeInitialized();
+        unsubscribeTaskModeChanged?.();
         for (const name of registeredChannels) {
             channel.removeHandler(name);
         }

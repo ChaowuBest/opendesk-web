@@ -295,7 +295,8 @@ class HomePage extends HTMLElement {
             const submission = submitTaskInput(async () => {
                 taskId = await window.taskManagerAPI.createTask({
                     ...prepared.taskOptions,
-                    selectedExecutionNodeId: prepared.taskOptions.selectedExecutionNodeId ?? details.selectedExecutionNodeId ?? null,
+                    selectedExecutionNodeId:
+                        prepared.taskOptions.selectedExecutionNodeId ?? details.selectedExecutionNodeId ?? null,
                     creationId
                 });
                 if (settled) return taskId;
@@ -710,7 +711,7 @@ class HomePage extends HTMLElement {
                 if (selected) {
                     // 先立即更新 UI，持久化和 filemgr 扫描异步进行，不要等
                     this._renderWorkspacePath(selected);
-                    document.dispatchEvent(new CustomEvent('workspace-changed'));
+                    document.dispatchEvent(new CustomEvent('workspace-changed', { detail: { workspace: selected } }));
                     window.workspaceAPI.setWorkspaceDirectory(selected).catch(() => {});
                 }
             });

@@ -183,7 +183,11 @@ export async function replaceTaskHarnessForMode(
         child.activeModeId = taskMode.id;
         child.allowedTools = taskMode.allowedTools;
         child.disabledTools = taskMode.disabledTools;
+        // activeModeId 是持久化字段：继承模式变化的子任务也要落盘
+        child.persistLater();
     }
+    // activeModeId 是持久化字段：模式切换后落盘，重启时按任务自身模式恢复
+    task.persistLater();
     // 模式切换后立即重新过滤工具集，使交互工具的 isAvailable 按新模式求值
     await task.refreshBaseToolsets();
     if (taskMode.interactive === false) {
@@ -204,6 +208,9 @@ export async function replaceTaskHarnessForMode(
             logger.warn(`Failed to refresh permission prompts after switching task ${task.task_id}: ${err}`);
         }
     }
+    // 模式切换成功后通知宿主：渠道/办公/ACP 等非 GUI 路径切换模式时，
+    // 已打开的 GUI 任务视图也要通过 mode:taskModeChanged 实时更新模式指示。
+    task.task_manager_state.notifyTaskModeChanged(task.task_id, taskMode.id);
 }
 
 export interface TaskWorkspaceHost {

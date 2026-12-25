@@ -43,6 +43,63 @@ function __odFindRef(ref) {
 `;
 
 /**
+ * 注入脚本共用的"页内聚焦"片段（内含 __odDeepActive，供 Tab 步进等只读
+ * 焦点的路径复用）。
+ *
+ * 未聚焦的 webview guest（后台任务或用户焦点在 OpenDesk 其它控件上）里
+ * `el.focus()` 只改 `document.activeElement`，不会派发 focus/focusin
+ * ——Chromium 对非激活文档跳过聚焦事件。依赖 focus 打开的交互（如高德
+ * 起点建议下拉的 React onFocus）因此静默失效。这里在焦点确实落到目标
+ * 却没有原生 focus 事件时补发，（必要时）给原 activeElement 补 blur/
+ * focusout，页面看到的事件语义与真实点击/键入一致。文档本身聚焦时原生
+ * 事件正常到达，探针命中，不会重复派发。
+ *
+ * 焦点判定必须走深层 activeElement：直接比较 document.activeElement 会让
+ * shadow 内控件（__odFindRef 已支持穿透）永远走不进补发分支。
+ * 补发事件带上 relatedTarget（blur/focusout 指向新焦点元素，focus/focusin
+ * 指向上一个焦点元素），页面的"焦点是否还在组件内"判断才不会误判。
+ * 第二个参数默认 preventScroll=true（避免自动化操作时页面抖动）；需要
+ * 浏览器原生滚动语义的路径（Tab 步进）传 false。
+ */
+export const OD_FOCUS_HELPER = `
+function __odDeepActive() {
+    var active = document.activeElement;
+    while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+        active = active.shadowRoot.activeElement;
+    }
+    return active || document.body || document.documentElement || null;
+}
+function __odFocus(el, preventScroll) {
+    if (!el) return false;
+    var noScroll = preventScroll !== false;
+    var prevActive = __odDeepActive();
+    var focusFired = false;
+    var markFocus = function () { focusFired = true; };
+    // 探针挂在 document 捕获阶段：focus 事件不冒泡但会走捕获链，且不会
+    // 被页面在目标元素上注册的 focus 监听（stopImmediatePropagation）截断。
+    document.addEventListener('focus', markFocus, true);
+    try { el.focus({ preventScroll: noScroll }); } catch (e) {
+        try { el.focus(); } catch (e2) { /* 元素不可聚焦 */ }
+    }
+    document.removeEventListener('focus', markFocus, true);
+    var nowActive = __odDeepActive();
+    if (!focusFired && nowActive === el && prevActive !== el) {
+        var mkFocusEvent = function (type, bubbles, relatedTarget) {
+            try { return new FocusEvent(type, { bubbles: bubbles, relatedTarget: relatedTarget }); }
+            catch (e) { return new Event(type, { bubbles: bubbles }); }
+        };
+        if (prevActive && prevActive !== document.body) {
+            prevActive.dispatchEvent(mkFocusEvent('blur', false, el));
+            prevActive.dispatchEvent(mkFocusEvent('focusout', true, el));
+        }
+        el.dispatchEvent(mkFocusEvent('focus', false, prevActive));
+        el.dispatchEvent(mkFocusEvent('focusin', true, prevActive));
+    }
+    return nowActive === el;
+}
+`;
+
+/**
  * 注入脚本共用的"可见文本"提取。
  *
  * 直接 `el.innerText || el.textContent` 会踩坑：元素里只有 <style>/<script>

@@ -23,6 +23,7 @@ import {
     assertInspirationChannelNameAvailable,
     assertInspirationChannelUrlAvailable,
     fetchInspirationChannelCatalog,
+    listPluginInspirationChannels,
     MAX_INSPIRATION_CHANNELS,
     normalizeInspirationChannelName,
     normalizeInspirationChannelUrl,
@@ -88,8 +89,15 @@ export class InspirationApplication extends BaseApplication {
 
     // ── 灵感社区来源（设置界面 → 灵感社区） ───────────────────────────────
 
-    /** 全部灵感社区来源（含已禁用的），官方来源排第一 */
+    /** 灵感页可浏览的来源，官方来源排第一，插件仓库随插件生命周期变化。 */
     async listInspirationChannels(): Promise<InspirationChannelView[]> {
+        return [...this.resolveChannels(), ...listPluginInspirationChannels()].map((channel) =>
+            this.toChannelView(channel)
+        );
+    }
+
+    /** 仓库设置仅管理用户配置中的来源。 */
+    async listConfiguredInspirationChannels(): Promise<InspirationChannelView[]> {
         return this.resolveChannels().map((channel) => this.toChannelView(channel));
     }
 

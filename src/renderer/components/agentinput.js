@@ -673,6 +673,12 @@ class AgentInput extends SpeechAgentInput {
             }
         });
 
+        // 首页切换工作空间时，输入框的模式选择应跟随该工作空间的默认模式。
+        this._workspaceChangedHandler = (event) => {
+            void this._syncHomepageWorkspaceMode(event?.detail?.workspace);
+        };
+        document.addEventListener('workspace-changed', this._workspaceChangedHandler);
+
         // 监听设置变更（如模型列表修改），自动刷新模型下拉列表
         this._unsubSettingChanged = window.settingAPI?.onSettingChanged?.(async (newData) => {
             this._t = createRendererTranslator(newData);
@@ -873,11 +879,35 @@ class AgentInput extends SpeechAgentInput {
             this.availableModes = data.modes || [];
             this.defaultModeId = data.defaultModeId || '';
             if (!this.selectedModeId) {
-                this.selectedModeId = data.currentModeId || this.defaultModeId;
+                if (this.taskId) {
+                    this.selectedModeId = data.currentModeId || this.defaultModeId;
+                } else {
+                    this.selectedModeId = (await this._getWorkspaceDefaultMode()) || this.defaultModeId;
+                }
             }
         } catch (err) {
             console.warn('Failed to load modes for agent-input:', err);
         }
+    }
+
+    /** 读取指定（缺省为当前）工作空间记录的默认模式；未记录时返回空字符串，由调用方回落到标准模式。 */
+    async _getWorkspaceDefaultMode(workspace) {
+        try {
+            const data = await window.modeAPI?.getWorkspaceDefaultMode?.(workspace);
+            return data?.modeId || '';
+        } catch {
+            return '';
+        }
+    }
+
+    /** 首页切换工作空间后，把模式选择同步为该工作空间记录的默认模式（未记录则为标准模式）。 */
+    async _syncHomepageWorkspaceMode(workspace) {
+        if (this.taskId) return;
+        const modeId = (await this._getWorkspaceDefaultMode(workspace)) || this.defaultModeId;
+        if (!modeId || this.taskId || this.selectedModeId === modeId) return;
+        this.selectedModeId = modeId;
+        this.updateModeIndicator();
+        this._updateModeButton();
     }
 
     async loadExecutionNodes() {
@@ -1170,6 +1200,10 @@ class AgentInput extends SpeechAgentInput {
         // 先退订事件订阅：后面的草稿冲刷（getCurrentText/flushDraft）可能抛错，
         // 不能让异常把订阅句柄留在通道上（多实例共享 mode:taskModeChanged 等通道）
         document.removeEventListener('click', this._handleDocumentClick);
+        if (this._workspaceChangedHandler) {
+            document.removeEventListener('workspace-changed', this._workspaceChangedHandler);
+            this._workspaceChangedHandler = null;
+        }
         this._modelPicker?.destroy();
         this._modelPicker = null;
         this.toggleSkillPanel(true);

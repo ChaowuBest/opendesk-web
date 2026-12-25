@@ -12,6 +12,7 @@
  * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
  * See the Mulan PSL v2 for more details.
  */
+import { OD_FOCUS_HELPER } from '../common/embedBrowserUse/cdp/refQueryScript';
 /**
  * window.open Proxy 注入脚本
  *
@@ -130,6 +131,7 @@ export const WINDOW_OPEN_PROXY_SCRIPT = makeWindowOpenProxyScript('');
 export const BROWSER_FOCUS_TRAP_SCRIPT = `(function() {
     if (window.__openDeskBrowserFocusTrapInstalled) return;
     window.__openDeskBrowserFocusTrapInstalled = true;
+    ${OD_FOCUS_HELPER}
 
     var focusableSelector = [
         'a[href]',
@@ -194,22 +196,6 @@ export const BROWSER_FOCUS_TRAP_SCRIPT = `(function() {
             .map(function(item) { return item.el; });
     }
 
-    function deepestActive(root) {
-        var active = root.activeElement || document.activeElement;
-        while (active && active.shadowRoot && active.shadowRoot.activeElement) {
-            active = active.shadowRoot.activeElement;
-        }
-        return active;
-    }
-
-    function focusElement(el) {
-        try {
-            el.focus({ preventScroll: true });
-        } catch {
-            el.focus();
-        }
-    }
-
     window.addEventListener('keydown', function(event) {
         if (event.defaultPrevented || event.key !== 'Tab' || event.ctrlKey || event.metaKey || event.altKey) return;
 
@@ -219,7 +205,7 @@ export const BROWSER_FOCUS_TRAP_SCRIPT = `(function() {
             return;
         }
 
-        var active = deepestActive(document);
+        var active = __odDeepActive();
         var index = focusables.indexOf(active);
         if (index < 0) {
             index = focusables.findIndex(function(el) {
@@ -240,7 +226,7 @@ export const BROWSER_FOCUS_TRAP_SCRIPT = `(function() {
         if (!next) return;
         event.preventDefault();
         event.stopPropagation();
-        focusElement(next);
+        __odFocus(next);
     }, false);
 })()`;
 

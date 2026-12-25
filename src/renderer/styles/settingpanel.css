@@ -403,11 +403,14 @@ html[data-theme='dark'] .sp-btn-danger:hover {
     min-width: 0;
     overflow-wrap: anywhere;
 }
-.sp-card-title-row {
+/* 模型卡片的标签行：类型 / 推理档位 / 上下文长度等标签统一排在标题下方，
+   避免挤占标题行。标签多或文案长时仍可折行，卡片高度因此不保证固定 */
+.sp-model-card-tags {
     display: flex;
-    align-items: center;
-    gap: 6px;
     flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    margin-top: 4px;
 }
 .sp-card-title {
     margin: 0;
