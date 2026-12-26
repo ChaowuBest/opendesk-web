@@ -71,8 +71,10 @@ import chalk from 'chalk';
 import { getDeliveryTarget, type Participant } from '../../aikernel/types/participant.js';
 import {
     LEGACY_AUTOMATION_ID,
+    MEMORY_REVIEW_AUTOMATION_ID,
     compareRuns,
     isActiveRun,
+    isBuiltInAutomation,
     isScheduledTodo,
     type GlobalTodo,
     type TodoChatModelCatalog,
@@ -80,7 +82,6 @@ import {
 } from './common.js';
 import type { ReasoningEffort } from '../../aikernel/types/reasoning.js';
 
-const MEMORY_REVIEW_AUTOMATION_ID = 'memory-review';
 const summaryMarkdown = new Marked(doubleTildeStrikethrough);
 const needsStop = (task?: TaskState) => task?.task_status === 'running' || task?.task_status === 'waiting';
 
@@ -307,7 +308,8 @@ export class TodoMgrApplication extends BaseApplication {
         function recover(run: Run) {
             delete run.owner;
             run.status = 'interrupted';
-            run.unread = true;
+            if (isBuiltInAutomation(run.automationId)) delete run.unread;
+            else run.unread = true;
             if (!run.taskId) return;
             let task = manager.peekTask(run.taskId);
             if (task && !ownsRun(task, run.automationId)) return;
@@ -374,6 +376,8 @@ export class TodoMgrApplication extends BaseApplication {
             !getFeatureManager().isFeatureDisabled('memory') &&
             Setting.getInstance().getData().gui_config?.memory_enabled !== false;
         for (const run of live) stored.push(run);
+        // 系统内置自动化不产生未读，历史记录里残留的标记在读取时一并忽略。
+        for (const run of stored) if (isBuiltInAutomation(run.automationId) && run.unread) run.unread = false;
         const runs = stored.filter((run) => {
             if (unreadOnly && (!run.unread || isActiveRun(run))) return false;
             if (!memoryEnabled && run.automationId === MEMORY_REVIEW_AUTOMATION_ID) return false;
@@ -420,7 +424,8 @@ export class TodoMgrApplication extends BaseApplication {
                 run.summary = task.task_name;
             const source = task && this.followUps.get(task);
             if (source?.id === run.id && source.generation === task?.getTurnGeneration()) {
-                Object.assign(run, { followUp: true });
+                // 追问沿用首轮终态，历史里仍要显示这一期正在执行，结束后随轮次通知撤回。
+                Object.assign(run, { followUp: true, ...(needsStop(task) && { followUpRunning: true }) });
             }
         }
         if (missing.length)
@@ -469,7 +474,18 @@ export class TodoMgrApplication extends BaseApplication {
         const run = task.extensions.get('automation_run') ? undefined : projectRun(task);
         if (!runId && (!run || isActiveRun(run))) return;
         return async () => {
-            if (runId) this.followUps.set(task, { id: runId, generation: task.getTurnGeneration() });
+            if (runId) {
+                this.followUps.set(task, { id: runId, generation: task.getTurnGeneration() });
+                this.publishRunChange();
+                // 只有 triggerTodoTask 挂载的 trackRun 在轮次结束时负责广播；重启恢复、内置、导入任务
+                // 用内建轮次结束订阅补一次广播（resolve 时 task_status 已是终态，订阅随结束自动注销）。
+                if (!task.extensions.get('automation_run')) {
+                    void task
+                        .waitUntilFinished(undefined, true)
+                        .then(() => this.publishRunChange())
+                        .catch(logger.error);
+                }
+            }
             if (run && !isActiveRun(run)) await this.saveProjectedRun(task, run);
         };
     }
@@ -559,7 +575,7 @@ export class TodoMgrApplication extends BaseApplication {
         const run = projectRun(task);
         if (run?.automationId !== MEMORY_REVIEW_AUTOMATION_ID) return;
         if (run.status === 'succeeded' || run.status === 'failed') run.summary = readRunSummary(task, run.status);
-        run.unread = true;
+        // 系统内置任务属于后台维护，只登记摘要，不产生未读提醒。
         await this.saveProjectedRun(task, run);
     }
 
@@ -731,7 +747,11 @@ export class TodoMgrApplication extends BaseApplication {
         // 只提交首轮的第一个终态。后续停止、释放和追问都不能改写本期结果。
         let captured: Promise<void> | undefined;
         const finish = (status: TerminalStatus, task?: TaskState) => {
-            if (captured) return this.pendingFinishes.has(run.id) ? this.saveOutcome(run.id) : captured;
+            if (captured) {
+                // 追问沿用首轮终态记录，结束只广播，让历史里的运行中标记回到终态图标。
+                const pending = this.pendingFinishes.has(run.id) ? this.saveOutcome(run.id) : captured;
+                return pending.then(() => this.publishRunChange(todoId));
+            }
             captured = this.saveOutcome(run.id, {
                 status,
                 finishedAt: task?.finished_at?.getTime() ?? Date.now(),

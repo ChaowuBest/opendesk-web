@@ -100,6 +100,12 @@ describe('sidebar 时间列宽度', () => {
         expect(measureTimeColumnWidth(container, 'zh-CN')).toBe(0);
     });
 
+    test('取整之后再留 3px 余量，避免个别设备日期被截断一格', () => {
+        // 个别 DPI / 字体渲染下，取整后的宽度仍差一丝，实测反馈日期末尾被截断
+        const { container } = fakeContainer((text) => (text.length === 1 ? 10 : 40.4));
+        expect(measureTimeColumnWidth(container, 'zh-CN')).toBe(44);
+    });
+
     test('容器缺失时不做测量', () => {
         expect(measureTimeColumnWidth(null, 'zh-CN')).toBe(0);
         expect(measureTimeColumnWidth(undefined, 'zh-CN')).toBe(0);

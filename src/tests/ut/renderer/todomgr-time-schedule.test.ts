@@ -822,6 +822,20 @@ describe('automation period and interval picker', () => {
         expect(widget.querySelector('.config .tm-legacy-cron img')).toBeNull();
     });
 
+    test('legacy advanced rule caption reads Cron expression followed by the formula', async () => {
+        // 旧式规则无法转成自然语言时不再显示「已保存的高级规则」，中文/英文都直接标明 Cron 表达式，
+        // 表达式以 code 接在分隔符后面（用户可见回归：曾渲染成「已保存的高级规则0 */2 * * 1-5」无分隔）
+        const trigger = { type: 'cron', cronExpression: '0 9-17 * * 1-5', timezone: 'UTC' };
+        const zh = await editor(trigger, 'zh-CN');
+        expect(zh.widget.querySelector('.taskentry .entry-info')?.textContent).toBe(
+            `Cron 表达式 - ${trigger.cronExpression}`
+        );
+        const en = await editor(trigger, 'en-US');
+        expect(en.widget.querySelector('.taskentry .entry-info')?.textContent).toBe(
+            `Cron expression - ${trigger.cronExpression}`
+        );
+    });
+
     test('preserves the one-time date and edited clock when visiting other modes', async () => {
         const { widget, plan } = await editor({
             type: 'scheduled',

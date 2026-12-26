@@ -51,6 +51,18 @@ describe('desktop sidebar layout', () => {
         document.dispatchEvent(new CustomEvent('sidebar-collapse-request', { detail: { collapsed, persist } }));
     }
 
+    test('crossing from wide to narrow collapses the sidebar', () => {
+        const controller = initializeSidebarLayout()!;
+        expect(isSidebarCollapsed()).toBe(false);
+
+        resize(800);
+        expect(isSidebarCollapsed()).toBe(true);
+
+        resize(1200);
+        expect(isSidebarCollapsed()).toBe(false);
+        controller.destroy();
+    });
+
     test('narrow windows auto-collapse only on startup or when crossing from wide to narrow', () => {
         resize(736);
         const controller = initializeSidebarLayout()!;

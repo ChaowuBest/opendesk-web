@@ -2850,6 +2850,7 @@ export const enUs: Record<string, string> = {
     'renderer.sidebar.groupRunningAndUnreadCount': '(${running} running · ${unread} unread)',
     'renderer.sidebar.gotoUnreadTask': 'Go to unread task',
     'renderer.sidebar.markGroupRead': 'Mark all as read',
+    'renderer.sidebar.markRead': 'Mark as read',
     'renderer.sidebar.collapseGroup': 'Collapse group',
     'renderer.sidebar.collapseAllGroups': 'Collapse all groups',
     'renderer.sidebar.pinned': 'Pinned',

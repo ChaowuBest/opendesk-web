@@ -13,6 +13,7 @@ import { enUs as toolNames } from '../../../../locale/en-us.js';
 
 export const enUs: Record<string, string> = {
     'app.name': 'Automation',
+    'app.subtitle': 'Run tasks on a schedule, and keep every run here for review.',
 
     // ========== 通用 ==========
     'renderer.todo.common.create': 'Create',
@@ -417,7 +418,10 @@ export const enUs: Record<string, string> = {
     'center.start.manual': 'Set up',
     'center.back': 'Back',
     'center.apply': 'Use template',
-    'center.templates': 'Templates',
+    'center.templates': 'Create from templates',
+    'center.createTitle.quick': 'Quick-create an automation',
+    'center.createTitle.templates': 'Create an automation from a template',
+    'center.createTitle.manual': 'Create an automation manually',
     'center.enabled': 'Enabled',
     'center.disabled': 'Disabled',
     'center.builtin': 'Built in',

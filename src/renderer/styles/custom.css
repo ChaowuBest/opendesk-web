@@ -6034,6 +6034,7 @@ html[data-theme='dark'] .od-goal-eval-kind-neutral {
     display: flex;
     align-items: center;
     border-radius: 7px;
+    padding-right: 5px;
 }
 .sb-automation:has([data-sidebar-app][hidden]) {
     display: none;
@@ -6042,7 +6043,19 @@ html[data-theme='dark'] .od-goal-eval-kind-neutral {
     flex: 1;
     min-width: 0;
     gap: 7px;
-    padding-right: 31px;
+}
+/* 已读胶囊是导航按钮的兄弟节点：悬停高亮必须挂到整行容器上，否则底色只覆盖左半边的按钮。
+   同理按钮自身的 hover/active 底色要让位，避免与整行底色叠成一块深色。
+   选择器带上 .sb-nav-row 前缀：.sb-automation 类在收起态窄条按钮上也被复用，
+   不限定展开态会压过 .sb-collapsed-btn:hover 的底色，让窄条里只有这一个按钮变色。
+   胶囊绝对定位脱离文档流，容器无需为它预留横向 padding，按钮宽度与相邻导航按钮一致。 */
+.sb-nav-row .sb-automation:hover,
+.sb-nav-row .sb-automation:focus-within {
+    background: color-mix(in srgb, var(--od-text) 7%, transparent);
+}
+.sb-nav-row .sb-automation > .sb-nav-btn:hover,
+.sb-nav-row .sb-automation > .sb-nav-btn-active {
+    background: transparent;
 }
 .sb-automation-count {
     font-size: calc(var(--fs-base) * 11 / 13);
@@ -6053,18 +6066,39 @@ html[data-theme='dark'] .od-goal-eval-kind-neutral {
     color: var(--chat-amber);
     font-weight: 600;
 }
+/* 「标为已读」胶囊：小图标 + 文案，脱离文档流浮在行右端。
+   非悬停桌面态只切 opacity（见下方 @media），绝对定位保证透明隐藏时不占 flex 宽度、
+   不会把「自动化任务」挤成省略号；显示时以不透明底色盖住下方内容避免文字重叠，超长按 55% 截断。 */
 .sb-automation-read {
     position: absolute;
-    right: 3px;
-    width: 26px;
-    height: 26px;
-    border-radius: 6px;
+    top: calc((28px - 20px) / 2);
+    inset-inline-end: calc((28px - 20px) / 2);
+    z-index: 1;
+    max-width: 55%;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 999px;
+    background: var(--od-bg);
     color: var(--od-text-muted);
     cursor: pointer;
-    font-size: 16px;
+    font-size: calc(var(--fs-base) * 11 / 13);
+    line-height: 1;
+}
+/* display:flex 会压过 UA 的 [hidden] 规则，没有未读时必须显式让位 */
+.sb-automation-read[hidden] {
+    display: none;
+}
+.sb-automation-read-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 .sb-automation-read:is(:hover, :focus-visible) {
-    color: #1f9d66;
+    color: color-mix(in srgb, var(--chat-green) 55%, var(--od-text-muted));
     background: var(--od-bg);
 }
 .sb-collapsed-top .sb-automation-count:not(:empty) {
@@ -6087,11 +6121,15 @@ html[data-theme='dark'] .od-goal-eval-kind-neutral {
         pointer-events: none;
     }
 }
-/* Let the drag target overlap the sidebar without shifting the automation columns. */
-splitter-widget:has(#app-frames-container[data-current='todomgr']) {
-    --od-resizer-offset: -5px;
+/* 无悬停能力设备（触摸/粗指针）没有 hover 显隐，胶囊常显：
+   改回行内占位，避免不透明胶囊浮在按钮上方遮住「自动化任务」文案与未读数。 */
+@media (hover: none), (pointer: coarse) {
+    .sb-automation-read {
+        position: static;
+        inset: auto;
+        margin-inline-start: 4px;
+    }
 }
-
 body:has(#app-frames-container[data-current='todomgr']) .sb-automation {
     background: var(--chat-hover, #e9e9e9);
 }

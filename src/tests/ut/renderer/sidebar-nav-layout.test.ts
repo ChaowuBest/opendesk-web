@@ -27,6 +27,65 @@ describe('侧边栏顶部菜单', () => {
         expect(declaration(button, 'min-height')).toBe('28px');
         expect(declaration(button, 'padding-inline')).toBe('var(--sb-nav-button-inset)');
     });
+
+    it('自动化任务入口的悬停高亮覆盖整行，不只覆盖左半边的导航按钮', () => {
+        // 「标为已读」胶囊是 #open-automation-btn 的兄弟节点，整行容器才是它的父级。
+        // 底色曾挂在 .sb-nav-btn 上：悬停时只覆盖左侧按钮，右半行（未读计数 + 胶囊）留白，
+        // 观感是浮层被切掉一半（用户可见回归）。
+        const hover = allRules(css).filter((rule) => rule.selectors.includes('.sb-nav-row .sb-automation:hover'));
+        expect(hover).toHaveLength(1);
+        expect(hover[0].selectors).toContain('.sb-nav-row .sb-automation:focus-within');
+        expect(declaration(hover[0].body, 'background')).toBe('color-mix(in srgb, var(--od-text) 7%, transparent)');
+        // 按钮自身不得再自绘底色：与整行底色叠加会变成一块深色半行
+        for (const selector of [
+            '.sb-nav-row .sb-automation > .sb-nav-btn:hover',
+            '.sb-nav-row .sb-automation > .sb-nav-btn-active'
+        ]) {
+            expect(declaration(ruleBody(css, selector), 'background')).toBe('transparent');
+        }
+        // 基础规则不设 padding：背景左边缘与相邻导航按钮的背景对齐（展开态的右侧留白见下一条用例）
+        for (const property of ['padding', 'padding-inline']) {
+            expect(declaration(ruleBody(css, '.sb-automation'), property)).toBeUndefined();
+        }
+        // 收起态窄条按钮复用了 .sb-automation 类：整行底色必须限定在 .sb-nav-row 内，
+        // 否则会压过 .sb-collapsed-btn:hover 的底色，让窄条里只有自动化任务按钮变灰
+        const bare = allRules(css)
+            .filter((rule) =>
+                rule.selectors.some((selector) => /^\.sb-automation:(hover|focus-within)$/.test(selector))
+            )
+            .filter((rule) => declaration(rule.body, 'background') !== undefined);
+        expect(bare).toEqual([]);
+    });
+
+    it('已读胶囊绝对定位不占布局宽度，非悬停透明隐藏时不挤压标题，间距仍与上下同源', () => {
+        // 胶囊若在文档流里参与 flex 布局，非悬停 opacity:0 隐藏时会按整段文案宽度占位，
+        // 把「自动化任务」挤成省略号。脱离文档流后无论显隐都不挤压 #open-automation-btn。
+        const pill = ruleBody(css, '.sb-automation-read');
+        expect(declaration(pill, 'position')).toBe('absolute');
+        expect(declaration(ruleBody(css, '.sb-automation'), 'padding-inline-end')).toBeUndefined();
+        expect(declaration(ruleBody(css, '.sb-automation .sb-nav-btn'), 'min-width')).toBe('0');
+
+        // 行盒高度来自导航按钮的 min-height，胶囊在其中居中，上下各余 (行高 - 胶囊高) / 2。
+        // 右侧留白写同一个表达式：否则胶囊贴着行尾，与上下间隙不对称。
+        const rowHeight = parseFloat(declaration(ruleBody(css, '.sb-nav-btn'), 'min-height')!);
+        const pillHeight = parseFloat(declaration(pill, 'height')!);
+        expect((rowHeight - pillHeight) / 2).toBeGreaterThan(0);
+        const expectedInset = `calc((${rowHeight}px-${pillHeight}px)/2)`;
+        expect(declaration(pill, 'top')?.replace(/\s+/g, '')).toBe(expectedInset);
+        expect(declaration(pill, 'inset-inline-end')?.replace(/\s+/g, '')).toBe(expectedInset);
+        // 浮层胶囊浮在按钮上方时需要不透明底色，避免下方文案透出重叠
+        expect(declaration(pill, 'background')).toBe('var(--od-bg)');
+        expect(declaration(ruleBody(css, '.sb-automation-read-label'), 'text-overflow')).toBe('ellipsis');
+    });
+
+    it('无悬停设备常显的已读胶囊回到行内占位，不用浮层遮住标题与未读数', () => {
+        // 触摸/粗指针设备没有 hover 显隐，胶囊常显；绝对定位浮在不透明底色上会盖住
+        // 「自动化任务」文案尾部与未读数。悬停能力媒体（hover:none / pointer:coarse）
+        // 与桌面隐藏规则（hover:hover + pointer:fine）互补，常显时改回文档流布局占位。
+        expect(css).toMatch(
+            /@media \(hover: none\), \(pointer: coarse\)\s*\{\s*\.sb-automation-read\s*\{[^}]*position:\s*static;[^}]*inset:\s*auto/
+        );
+    });
 });
 
 describe('收起态窄条', () => {

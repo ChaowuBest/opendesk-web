@@ -104,7 +104,6 @@ class SplitterWidget extends HTMLElement {
                     right: -6px;
                 }
             }
-            :host(:not([collapsed])) .resizer { margin-inline-start: var(--od-resizer-offset, 0); }
             .resizer-center {
                 position: absolute;
                 top: 50%;

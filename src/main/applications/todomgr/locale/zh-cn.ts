@@ -13,6 +13,7 @@ import { zhCn as toolNames } from '../../../../locale/zh-cn.js';
 
 export const zhCn: Record<string, string> = {
     'app.name': '自动化任务',
+    'app.subtitle': '按计划自动执行任务，每次运行都留在这里可查。',
 
     // ========== 通用 ==========
     'renderer.todo.common.create': '创建',
@@ -389,8 +390,8 @@ export const zhCn: Record<string, string> = {
     'center.outside': '本次执行不在当前筛选内。',
     'center.reveal': '查看本次执行',
     'center.noSummary': '暂无摘要',
-    'center.previous': '上一条',
-    'center.nextRun': '下一条',
+    'center.previous': '上一次',
+    'center.nextRun': '下一次',
     'center.alreadyRead': '该条已读，已从仅未读列表移除',
     'center.unavailable': '本次执行的对话不可用',
     'center.category.all': '全部',
@@ -408,7 +409,10 @@ export const zhCn: Record<string, string> = {
     'center.start.manual': '填写配置',
     'center.back': '返回',
     'center.apply': '套用',
-    'center.templates': '灵感模板',
+    'center.templates': '从模板创建',
+    'center.createTitle.quick': '一句话创建自动化任务',
+    'center.createTitle.templates': '从模板创建自动化任务',
+    'center.createTitle.manual': '手动创建自动化任务',
     'center.enabled': '已启用',
     'center.disabled': '已停用',
     'center.builtin': '系统内置',

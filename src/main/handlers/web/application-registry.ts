@@ -161,12 +161,36 @@ export function registerWebApplicationRegistryExtras(channel: ServerChannel): ()
             if (application === undefined) {
                 return { status: 'error', message: `application ${bundle} not found` };
             }
-            if (!ApplicationRegistry.hasGlobalWorker()) {
+            if (!ApplicationRegistry.hasApplicationWorker(application)) {
+                return { status: 'error', message: `worker ${bundle} not found` };
+            }
+            // 先占位创建 state：等待期间断连时 cleanupClient 会删除并 markDestroyed 这同一个对象，
+            // 避免 await 恢复后再 getOrCreateClientState 新建出不会被清理的孤儿 state。
+            const hadState = clientStates.has(event.senderId);
+            const state = getOrCreateClientState(event.senderId);
+            const discardUnusedState = () => {
+                if (
+                    !hadState &&
+                    clientStates.get(event.senderId) === state &&
+                    state.events.size === 0 &&
+                    state.activeStreams.size === 0
+                ) {
+                    clientStates.delete(event.senderId);
+                    state.subscriber.markDestroyed();
+                }
+            };
+            // 与 callWorker 一致：启动期 worker 可能尚未 spawn，等不到再按未初始化处理
+            if (!(await ApplicationRegistry.ensureGlobalWorkerReady())) {
+                discardUnusedState();
                 return { status: 'error', message: 'global worker not initialized yet' };
             }
+            // 内部 Web 通道协议错误串（客户端已断开收不到），不作为 UI 文案展示
+            if (state.subscriber.isDestroyed()) {
+                return { status: 'error', message: 'client disconnected' };
+            }
 
+            // 以下登记到 return 之间无 await，断连事件无法在登记中途插入，清理原子性保持完整
             const streamChannel = `applicationRegistry:streamChunk:${requestId}`;
-            const state = getOrCreateClientState(event.senderId);
             state.activeStreams.add(requestId);
             if (channel instanceof WebServerChannel) {
                 channel.subscribeClient(event.senderId, streamChannel);

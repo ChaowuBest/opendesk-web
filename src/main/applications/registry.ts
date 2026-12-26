@@ -248,7 +248,39 @@ export class ApplicationRegistry {
         return this.globalWorker;
     }
 
-    private static hasApplicationWorker(application: BaseApplication): boolean {
+    /**
+     * 等待全局 worker 就绪，超时返回 false（保持"未初始化"的错误语义）。
+     *
+     * 启动期窗口加载与 initializePluginHost 等初始化并行，renderer 的早期调用（如
+     * mailbox 徽标）可能先于 spawnGlobalWorker 到达；worker 崩溃重启的间隙也会短暂为 null。
+     * 这类调用应等待 spawn 完成而不是立即失败。worker 起不来时最多等到 timeoutMs，由调用方
+     * 按未初始化返回错误。轮询 timer 不 unref：等待本身有 timeoutMs 上限，避免无其它句柄时宿主提前退出。
+     */
+    static async waitForGlobalWorker(timeoutMs: number): Promise<boolean> {
+        const deadline = Date.now() + timeoutMs;
+        while (this.globalWorker === null) {
+            if (Date.now() >= deadline) {
+                return false;
+            }
+            await new Promise<void>((resolve) => setTimeout(resolve, GLOBAL_WORKER_READY_POLL_MS));
+        }
+        return true;
+    }
+
+    /**
+     * 等待全局 worker 就绪，已就绪时零开销（不进入轮询）。
+     *
+     * callWorker 与 streamCall 等 worker 通信入口共用：启动竞态与崩溃重启间隙内等待 spawn
+     * 完成，等不到返回 false，由调用方按"未初始化"返回错误。
+     */
+    static async ensureGlobalWorkerReady(): Promise<boolean> {
+        if (this.globalWorker !== null) {
+            return true;
+        }
+        return this.waitForGlobalWorker(WORKER_STARTUP_WAIT_MS);
+    }
+
+    static hasApplicationWorker(application: BaseApplication): boolean {
         const ApplicationClass = Object.getPrototypeOf(application).constructor as typeof BaseApplication;
         return ApplicationClass.getWorkerClass() !== undefined;
     }
@@ -535,42 +567,60 @@ export class ApplicationRegistry {
         // 被插件禁用的应用不再响应 worker 方法调用（如语义搜索、事件订阅查询）
         if (getFeatureManager().isApplicationDisabled(bundleName)) {
             return { status: 'error', message: t('feature.application.disabled', { bundleName }) };
-        } else if (application === undefined) {
+        }
+        if (application === undefined) {
             return { status: 'error', message: `application ${bundleName} not found` };
-        } else if (!ApplicationRegistry.hasGlobalWorker()) {
-            return { status: 'error', message: 'global worker not initialized yet' };
-        } else if (!ApplicationRegistry.hasApplicationWorker(application)) {
+        }
+        // 无 worker 的应用与 globalWorker 是否就绪无关，先排除，避免在启动窗口内白等
+        if (!ApplicationRegistry.hasApplicationWorker(application)) {
             return { status: 'error', message: `worker ${bundleName} not found` };
+        }
+        // 启动竞态与崩溃重启间隙：等待 worker spawn 完成再发，等不到才按未初始化处理
+        if (!(await ApplicationRegistry.ensureGlobalWorkerReady())) {
+            return { status: 'error', message: 'global worker not initialized yet' };
         }
 
         try {
-            const promise = new Promise((resolve, reject) => {
+            // 业务 worker 方法各自定义超时（如 MCP 工具 180s、SMTP 发信 5min），不设统一回执上限；
+            // worker 退出/异常时由 rejectPendingWorkerRequests 统一拒绝所有 pendingRequests。
+            const data = await new Promise((resolve, reject) => {
                 ApplicationRegistry.pendingRequests.set(requestId, { resolve, reject });
+                // postMessage 放在 Promise 执行器内并捕获同步异常：立即 reject 内部 Promise（会被下方 await 接住），
+                // 同时清掉刚登记的 pendingRequests，避免遗留未观察 Promise 在之后触发 unhandledRejection。
+                try {
+                    ApplicationRegistry.getGlobalWorker().postMessage({
+                        bundleName: bundleName,
+                        requestId: requestId,
+                        methodName: methodName,
+                        args: args,
+                        sentAtMs: Date.now()
+                    });
+                } catch (error) {
+                    ApplicationRegistry.pendingRequests.delete(requestId);
+                    reject(error);
+                }
             });
-
-            ApplicationRegistry.getGlobalWorker().postMessage({
-                bundleName: bundleName,
-                requestId: requestId,
-                methodName: methodName,
-                args: args,
-                sentAtMs: Date.now()
-            });
-
-            const data = await promise;
-            ApplicationRegistry.pendingRequests.delete(requestId);
             return { status: 'ok', data: data };
         } catch (error) {
             return { status: 'error', ...serializeAppError(error), message: String(error) };
+        } finally {
+            ApplicationRegistry.pendingRequests.delete(requestId);
         }
     }
 }
 
 /**
- * 等待 Worker 回执的上限。
- * Worker 是单线程，若消息在 Worker 侧异常路径上丢失（没有回执），无超时会让调用方永久挂起，
- * 进而把设置面板的保存队列一起卡住，因此这里必须有兜底。
+ * 等待系统级 Worker 回执的上限。
+ * Worker 是单线程，若 __system 消息在 Worker 侧异常路径上丢失（没有回执），无超时会让设置面板的
+ * 保存队列一起卡住，因此 requestSystemWorker 保留此兜底。业务 callWorker 有自己的超时预算，不共用此上限。
  */
-const WORKER_SYNC_TIMEOUT_MS = 10_000;
+export const WORKER_SYNC_TIMEOUT_MS = 10_000;
+
+/** waitForGlobalWorker 的轮询间隔：worker spawn 就绪后在 25ms 内被观察到即可 */
+const GLOBAL_WORKER_READY_POLL_MS = 25;
+
+/** callWorker 等待启动期 worker 就绪的上限（覆盖 spawn 与首次重启延迟） */
+const WORKER_STARTUP_WAIT_MS = 5_000;
 
 const TASK_VIEW_LOAD_TIMEOUT_MS = 5_000;
 const SLOW_APPLICATION_LOAD_MS = 3_000;
@@ -594,12 +644,18 @@ async function requestSystemWorker(methodName: string, args: unknown[], timeoutM
                 reject(reason);
             }
         });
-    });
-    ApplicationRegistry.getGlobalWorker().postMessage({
-        bundleName: '__system',
-        requestId,
-        methodName,
-        args
+        try {
+            ApplicationRegistry.getGlobalWorker().postMessage({
+                bundleName: '__system',
+                requestId,
+                methodName,
+                args
+            });
+        } catch (error) {
+            clearTimeout(timer);
+            ApplicationRegistry.pendingRequests.delete(requestId);
+            reject(error);
+        }
     });
     try {
         await promise;

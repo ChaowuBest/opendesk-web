@@ -153,6 +153,13 @@ const FEEDBACK_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none
 const THEME_ICON_MAP = { light: THEME_SUN_SVG, dark: THEME_MOON_SVG, system: THEME_CONTRAST_SVG };
 const AUTOMATION_NAV_ICON =
     '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 1.8"/></svg>';
+// 「标为已读」图标：信封右下角让位给对勾，比 fa-check-double 更贴近“已读”语义。
+const MARK_READ_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M20.5 12V6.5A2.5 2.5 0 0 0 18 4H6a2.5 2.5 0 0 0-2.5 2.5v11A2.5 2.5 0 0 0 6 20h7"/>
+    <path d="m3.5 7.2 8 5.3a1.8 1.8 0 0 0 2 0l7.5-5.3"/>
+    <path d="m14.5 17.4 2.2 2.2 4.6-5"/>
+</svg>`;
 const APPS_NAV_ICON = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
     stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <rect x="3" y="3" width="7" height="7" rx="3.5"/><rect x="14" y="3" width="7" height="7" rx="3.5"/>
@@ -938,7 +945,7 @@ class SideBar extends HTMLElement {
                     ${AUTOMATION_NAV_ICON}
                     <span data-sidebar-label="automations">${this._t('renderer.sidebar.automations')}</span>
                 <span class="sb-automation-count"></span></button>
-                <button type="button" class="sb-automation-read" hidden><i class="fa-solid fa-check-double" aria-hidden="true"></i></button></div>
+                <button type="button" class="sb-automation-read" hidden>${MARK_READ_ICON}<span class="sb-automation-read-label"></span></button></div>
                 <button
                     id="open-apps-btn"
                     class="sb-nav-btn"
@@ -1657,8 +1664,11 @@ class SideBar extends HTMLElement {
         const label = pending ? this._t('renderer.sidebar.automationPending') : unread;
         for (const clear of document.querySelectorAll('.sb-automation-read')) {
             clear.hidden = pending || !count;
-            clear.title = this._t('renderer.sidebar.markGroupRead');
+            // 文案与提示统一成动作式（与可见文字同一个 key），避免一处状态一处动作
+            clear.title = this._t('renderer.sidebar.markRead');
             clear.setAttribute('aria-label', clear.title);
+            const label = clear.querySelector('.sb-automation-read-label');
+            if (label) label.textContent = this._t('renderer.sidebar.markRead');
         }
         for (const el of document.querySelectorAll('.sb-automation-count')) {
             const button = el.parentElement;

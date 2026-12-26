@@ -68,7 +68,9 @@ export function measureTimeColumnWidth(
         for (const template of timeColumnTemplates(locale)) {
             width = Math.max(width, measure(replaceDigits(template, digitSet, widestDigit)));
         }
-        return Math.ceil(width);
+        // 实测最宽值之上再留 3px 余量：个别设备（不同 DPI / 字体渲染）在取整宽度下
+        // 仍出现日期被截断一格的现象（用户实测反馈），取整本身盖不住亚像素舍入。
+        return Math.ceil(width) + 3;
     } finally {
         probe.remove();
     }

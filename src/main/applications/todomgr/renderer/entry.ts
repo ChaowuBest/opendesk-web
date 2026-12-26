@@ -13,7 +13,7 @@ import { AgentOperableHTMLElement } from '../../widget_utils.js';
 import { clearTaskInput, conversationOptions, discardCreation, openCreation, retireRunDraft } from './conversation.js';
 import { escapeHtml } from '../../../../common/utils/escape.js';
 import { CENTER_CSS } from './center-style.js';
-import { ExecutionList, formatDate, type ExecutionSource } from './execution-list.js';
+import { ExecutionList, formatDate, measureRunStampWidth, type ExecutionSource } from './execution-list.js';
 import { icon } from './icons.js';
 import type { Run, RunTarget } from '../automation-runs.js';
 import { showWorkspacePicker } from '../../../../renderer/components/workspacePicker.js';
@@ -27,6 +27,7 @@ import {
     renderDropdownSelect,
     updateDropdownSelect
 } from '../../../../renderer/components/dropdown-select.js';
+import type { DropdownOption } from '../../../../renderer/utils/dropdown-list.js';
 import { createRendererTranslator, onLocalePacksChanged, resolveRendererLocale } from '../../../../renderer/locale.js';
 import { createTranslatorForTodoMgr } from '../locale/renderer.js';
 import { TEMPLATE_CATEGORIES, TODO_TEMPLATES, type TodoTemplate } from '../templates.js';
@@ -39,6 +40,7 @@ import { getEffortIconSVG, getModelIconTile } from '../../../../renderer/utils/m
 import { bindModelPicker } from '../../../../renderer/components/model-picker.js';
 import { renderDropdownButton } from '../../../../renderer/utils/dropdown-list.js';
 import { Cron } from 'croner';
+import { ensureOverlayStyles } from '../../../../renderer/components/overlay.js';
 import { datetimeLocalToISOString, formatDatetimeLocal, getSystemTimezone, isValidTimezone } from '../timezone.js';
 import { getNextTodoRecurrenceRuns } from '../todo-recurrence.js';
 import {
@@ -52,7 +54,7 @@ import { parseLegacyCronRecurrence } from '../legacy-cron.js';
 import { updatePlanList } from './plan-list-motion.js';
 import {
     LEGACY_AUTOMATION_ID,
-    isActiveRun,
+    isRunBusy,
     isScheduledTodo,
     type GlobalTodo,
     type TodoChatModelCatalog,
@@ -340,6 +342,72 @@ html[data-theme='dark'] .tm-edit-field > .od-dropdown { --od-dropdown-control-bg
 .tm-dt-confirm-btn:hover { background: var(--tm-accent-hover); }
 .tm-dt-confirm-btn:active { transform: scale(0.97); }
 .tm-dt-confirm-btn:disabled { background: var(--tm-text-disabled); cursor: not-allowed; }
+
+/* ---- 创建流程：选择界面 ↔ 子界面横向滑动 ----
+   与反馈弹窗（renderer/components/feedbackModal.ts）同一套做法：两个等宽面板并排，
+   整条滑轨平移一屏完成切换。viewport 高度由 JS 按当前面板显式设置并做过渡，
+   否则选择界面与子界面高度不同会让弹窗高度瞬间跳变；align-items: flex-start
+   让两个面板各自保持自然高度，不会被 flex 默认的 stretch 拉成等高。
+   overflow 必须用 clip 而不是 hidden：hidden 仍是滚动容器，一句话创建挂载输入框后
+   的 focus() 会把屏幕外的面板滚进视野，滑轨被额外平移，面板内容挤成一列。 */
+.tm-slide-viewport {
+    /* flex-shrink:1 + min-height:0 让外层 .tm-editor 触及 max-h-full 时可把 viewport 压到可用高度，
+       而不是被 inline 像素 height 撑破后由 overflow:hidden 裁掉底部按钮。 */
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: 100%;
+    overflow: clip;
+    transition: height 0.32s cubic-bezier(0.23, 1, 0.32, 1);
+}
+.tm-slide-track {
+    display: flex;
+    align-items: flex-start;
+    width: 200%;
+    height: 100%;
+    transition: transform 0.32s cubic-bezier(0.23, 1, 0.32, 1);
+}
+.tm-slide-track.is-detail { transform: translateX(-50%); }
+.tm-slide-pane {
+    width: 50%;
+    flex: none;
+    min-height: 0;
+    max-height: 100%;
+}
+.tm-slide-pane-detail {
+    display: flex;
+    flex-direction: column;
+}
+/* 未激活的一侧不可交互，避免 Tab 焦点落到屏幕外的控件上 */
+.tm-slide-track:not(.is-detail) .tm-slide-pane-detail,
+.tm-slide-track.is-detail .tm-slide-pane-home { visibility: hidden; }
+/* 标题栏固定在选择界面那一屏，子界面只在内容区滑动，所以关闭按钮只有一份 */
+.tm-editor-header { background: light-dark(#fef7f5, #352927); }
+/* 标题栏的应用图标色块：与弹窗里的红色主按钮、卡片图标同一套强调色，
+   比编辑区统一的 .ico 尺寸略大，与 36px 色块更协调 */
+.tm-editor .tm-editor-badge {
+    background: light-dark(#cc3625, #ff8c7b);
+    color: #fff;
+}
+.tm-editor .tm-editor-badge .ico { width: 17px; height: 17px; }
+/* 子界面标题栏左侧的返回按钮：与图标色块同尺寸，箭头略大一点 */
+.tm-editor #tm-back .ico { width: 18px; height: 18px; }
+
+/* ---- 弹窗开合过渡：与侧边栏搜索弹窗（taskSearchDialog.css）同一套时长与曲线 ---- */
+#tm-right { opacity: 0; transition: opacity 0.16s ease-out; }
+#tm-right.is-visible { opacity: 1; }
+.tm-editor {
+    /* 弹窗在 CENTER_CSS 的作用域之外，color-scheme 得自己跟着主题走，否则标题栏与
+       图标色块里的 light-dark() 在深色主题下仍取浅色值（浅底白字）。 */
+    color-scheme: light;
+    transform: translateY(-6px) scale(0.985);
+    transform-origin: top center;
+    transition: transform 0.16s ease-out;
+}
+[data-theme='dark'] .tm-editor { color-scheme: dark; }
+#tm-right.is-visible .tm-editor { transform: none; }
+@media (prefers-reduced-motion: reduce) {
+    #tm-right, .tm-editor, .tm-slide-viewport, .tm-slide-track { transition: none; }
+}
 `;
 
 /* ═══════════════════════════════════════════════════
@@ -350,6 +418,10 @@ const BUTTON_BASE =
     'tm-btn inline-flex items-center justify-center gap-1.5 py-[7px] px-[13px] rounded-lg fs-md font-medium cursor-pointer border wrap-anywhere active:bg-(--tm-surface-pressed) disabled:cursor-default disabled:opacity-55';
 const BUTTON = `${BUTTON_BASE} border-(--tm-border-strong) bg-(--tm-surface) text-(--tm-text) hover:bg-(--tm-surface-hover)`;
 const PRIMARY = `${BUTTON_BASE} tm-btn-primary bg-[#d93827] text-white border-transparent`;
+/** 选择界面 ↔ 子界面的滑动时长，与 TODOMGR_CSS 中 .tm-slide-* 的 transition 保持一致 */
+const SLIDE_DURATION_MS = 320;
+/** 弹窗开合过渡时长，与 TODOMGR_CSS 中 #tm-right 的 transition 保持一致 */
+const EDITOR_FADE_MS = 160;
 const WORKSPACE_SELECT_ISOLATED = 'isolated';
 const WORKSPACE_SELECT_OTHER = 'other';
 const WORKSPACE_SELECT_PATH_PREFIX = 'path:';
@@ -415,9 +487,13 @@ function getTriggerSummary(todo: GlobalTodo, t: Translator, events: AppEvent[]):
                     .replace(` (${local})`, '');
             }
             if (recurrence) return describeTodoRecurrence(recurrence, t, timezone, false);
-            return cronExpression
-                ? describeLegacyRecurrence(cronExpression, t, timezone).replace(` (${timezone})`, '')
-                : t('trigger.summary.cron');
+            if (!cronExpression) return t('trigger.summary.cron');
+            const description = describeLegacyRecurrence(cronExpression, t, timezone).replace(` (${timezone})`, '');
+            // 旧式规则无法转写成自然语言时不再说「已保存的高级规则」，直接标明这是 Cron 表达式，
+            // 表达式本体由 renderAdvancedCron 以 code 形式接在后面（「Cron 表达式 - 0 */2 * * 1-5」）
+            return description === t('common.recurrence.legacy')
+                ? t('renderer.todo.detail.attr.cronExpression')
+                : description;
         }
         case 'event': {
             const label = localizedEventLabel(todo.trigger, t);
@@ -493,7 +569,13 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
     private confirmingDelete = false;
     private planChange?: { id: string; enabled: boolean };
     private deletingPlan?: { id: string; runIds: Set<string> };
-    private planMarkup = { toolbar: '', options: '', rows: '' };
+    private planMarkup: { picker: string; options: DropdownOption[]; rows: string } = {
+        picker: '',
+        options: [],
+        rows: ''
+    };
+    private planSortOptionsKey = '';
+    private historyTransition?: 'enter' | 'back';
     private action = {};
     private globalTodos: GlobalTodo[] = [];
     private selectedTodoId: string | null = null;
@@ -501,10 +583,16 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
     private collapsed: Record<string, boolean> = {};
     // undefined 为普通编辑，null 为创建首页，子页返回到之前的入口或筛选位置。
     private creationBack?: (() => void) | null;
+    // 当前子界面来自哪个入口：回退行里显示的就是这个入口的名字。
+    private creationSource?: 'quick' | 'templates' | 'manual';
     private isEditing = false;
+    private _editorObserver?: ResizeObserver;
+    private _slideClearTimer?: ReturnType<typeof setTimeout>;
+    private _editorAnimTimer?: ReturnType<typeof setTimeout>;
+    private _editorCloseCleanup?: () => void;
     private folded = false;
     private expanded = false;
-    private runs: (Run & { followUp?: boolean })[] = [];
+    private runs: (Run & { followUp?: boolean; followUpRunning?: boolean })[] = [];
     private unavailable = new Set<string>();
     private builtIn = false;
     private historyError = false;
@@ -703,6 +791,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
      * ═══════════════════════════ */
 
     private _injectCSS() {
+        ensureOverlayStyles();
         if (document.getElementById('tm-custom-css')) return;
         const s = document.createElement('style');
         s.id = 'tm-custom-css';
@@ -719,32 +808,62 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         if (!this.querySelector('.tm-root')) {
             this.innerHTML = `<div class="tm-root relative flex size-full overflow-hidden">
                 <div class="tm-center size-full @container overflow-hidden">
-                    <div class="center flex h-full flex-col pt-5 max-[541px]:pt-3">
-                        <h1 class="centerbar px-(--margin) pb-4 max-[541px]:pb-3 border-b border-(--rule) font-bold tracking-[-0.03em] text-(--text) text-[length:calc(var(--fs-base)*22/13)] max-[541px]:text-[length:var(--fs-xl)] leading-[calc(var(--fs-base)*25/13)]"></h1>
+                    <div class="center flex h-full flex-col">
                         <div class="centercontent flex min-h-0 flex-1 @max-[691px]:flex-col">
-                            <nav class="tasklist flex flex-col flex-none w-[clamp(204px,21.5cqw,268px)] @max-[911px]:w-[188px] @max-[691px]:w-auto border-r border-(--rule) bg-(--linen) @max-[691px]:border-r-0 @max-[691px]:border-b">
-                                <div class="planbar flex shrink-0 items-center gap-1 min-h-[54px] px-2 @max-[691px]:px-(--inset) @max-[691px]:min-h-[52px]"></div>
-                                <div class="scroll min-h-0 flex-1 pb-6 px-2 scroll-p-3 @max-[691px]:hidden"></div>
+                            <nav class="tasklist flex flex-col flex-none w-[clamp(216px,23.5cqw,296px)] @max-[911px]:w-[204px] @max-[691px]:w-auto border-r border-(--rule) bg-(--linen) @max-[691px]:border-r-0 @max-[691px]:border-b">
+                                <div class="listbar flex shrink-0 items-center justify-between gap-2 border-b border-(--rule) pl-4 pr-3">
+                                    <div class="flex min-w-0 items-baseline gap-1.5">
+                                        <h1 class="centerbar truncate font-semibold leading-[1.4]"></h1>
+                                        <span class="listbar-count shrink-0 text-(--quiet) text-[length:var(--fs-sm)]"></span>
+                                    </div>
+                                    <div class="listbar-actions flex flex-none items-center gap-1.5">
+                                        <div class="plan-sort-slot flex flex-none"></div>
+                                        <button id="tm-create-btn" data-action="create" aria-haspopup="dialog" class="shrink-0">
+                                            ${icon('plus')}<span class="truncate"></span>
+                                        </button>
+                                    </div>
+                                </div>
+                                <div class="planbar shrink-0 items-center gap-2 px-2 @max-[691px]:px-(--inset)"></div>
+                                <div class="scroll min-h-0 flex-1 pt-2 pb-6 px-2 scroll-p-3 @max-[691px]:hidden"></div>
                             </nav>
                             <div class="mainpane @container relative flex min-h-0 min-w-0 flex-1 flex-col">
-                                <div class="scroll min-h-0 flex-1" id="page"></div>
+                                <div id="page" class="flex min-h-0 min-w-0 flex-1 flex-col"></div>
                             </div>
                         </div>
                     </div>
                 </div>
-                <div id="tm-right" class="absolute inset-0 grid grid-cols-1 grid-rows-1 place-items-center z-5 bg-[#16181746] py-[2vh] px-[3vw]" role="dialog" aria-modal="true" aria-labelledby="tm-panel-title" hidden>
+                <div id="tm-right" class="od-overlay absolute inset-0 grid grid-cols-1 grid-rows-1 place-items-center z-5 py-[2vh] px-[3vw]" role="dialog" aria-modal="true" aria-labelledby="tm-panel-title" hidden>
                     <div class="tm-editor [&_.ico]:size-4 [&_.ico]:inline-block w-[min(720px,100%)] shadow-[0_16px_62px_#0002] flex flex-col min-h-0 max-h-full bg-(--tm-surface) rounded-2xl border border-(--tm-border) overflow-hidden">
-                        <div id="tm-detail-scroll" class="tm-detail-scroll min-h-0 overflow-y-auto"></div>
-                        <div id="tm-quick" class="min-h-0 flex flex-col has-[task-view]:h-[min(480px,72vh)]" hidden></div>
-                        <div id="tm-detail-footer" class="empty:hidden flex shrink-0 items-center justify-end gap-[9px] border-t border-(--tm-border) px-5 py-[15px]"></div>
+                        <div class="tm-editor-header shrink-0 flex items-center justify-between gap-3 px-5 py-[17px] border-b border-(--tm-border)">
+                            <span id="tm-panel-lead" class="flex-none flex"></span>
+                            <div class="flex-1 min-w-0">
+                                <div id="tm-panel-title" class="wrap-anywhere text-[length:calc(var(--fs-base)*17/13)] font-semibold text-(--tm-text) leading-[1.35]"></div>
+                                <small id="tm-panel-hint" class="empty:hidden block mt-1 fs-md font-normal text-(--tm-text-muted)"></small>
+                            </div>
+                            <button class="tm-detail-close size-7 flex-none grid place-items-center rounded-lg text-(--tm-text-muted) fs-lg hover:bg-(--tm-surface-hover) hover:text-(--tm-text-secondary)" id="tm-edit-cancel-top" data-action="close-editor"><i class="fas fa-xmark"></i></button>
+                        </div>
+                        <div class="tm-slide-viewport">
+                            <div class="tm-slide-track">
+                                <div id="tm-pane-home" class="tm-slide-pane tm-slide-pane-home"></div>
+                                <div id="tm-pane-detail" class="tm-slide-pane tm-slide-pane-detail">
+                                    <div id="tm-detail-scroll" class="tm-detail-scroll min-h-0 overflow-y-auto"></div>
+                                    <div id="tm-quick" class="min-h-0 flex flex-col has-[task-view]:h-[min(480px,72vh)]" hidden></div>
+                                    <div id="tm-detail-footer" class="empty:hidden flex shrink-0 items-center justify-end gap-[9px] border-t border-(--tm-border) px-5 py-[15px]"></div>
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>`;
             this.querySelector<HTMLElement>('.tm-center')!.onclick = (event) => {
                 const button = (event.target as Element).closest('button');
-                if (button && !button.closest('task-view'))
+                // dropdown-select 内部自行处理触发器与选项点击，不走业务 data-action 分发
+                if (button && !button.closest('task-view') && !button.closest('[data-od-select]'))
                     void this.activate(button).catch(() => this.feedback('failed'));
             };
+            // 关闭按钮属于固定标题栏，只在创建外壳时绑定一次
+            this.querySelector<HTMLElement>('#tm-right [data-action="close-editor"]')!.onclick = () =>
+                this.closeEditor();
         }
         const root = this.querySelector<HTMLElement>('.tm-center')!;
         const t = this._t;
@@ -774,17 +893,58 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             }
         }
         const renderPage = () => {
+            // 有选中计划时，即使正在阅读执行记录也只替换下方「执行历史」区域，保留上方栏头与任务配置
+            if (selected) return this.renderPlan(selected, run);
             if (run)
-                return `<section class="reader relative isolate flex flex-col h-full min-h-[280px] pb-4" data-current-run="${escapeHtml(run.id)}">
-                <div class="turnbar flex flex-none flex-wrap items-center justify-end min-h-10 gap-x-2 py-1 mx-(--inset) border-b border-(--rule)">${this.turnButtons(run)}</div>
-                <div class="thread-area relative flex flex-col min-h-0 flex-1"></div></section>`;
-            if (selected) return this.renderPlan(selected);
+                return `<section class="reader relative isolate flex min-h-0 flex-1 flex-col pb-4" data-current-run="${escapeHtml(run.id)}">
+                    <div class="turnbar flex flex-none flex-wrap items-center justify-end min-h-10 gap-x-2 py-1 mx-(--inset) border-b border-(--rule)">${this.turnButtons(run)}</div>
+                    <div class="thread-area relative flex min-h-0 flex-1 flex-col"></div></section>`;
             const content = this.historyError
                 ? this.history()
                 : `<div class="empty">${escapeHtml(t('center.none'))}</div>`;
-            return `<div class="homebody px-(--margin) pt-[18px] pb-6">${content}</div>`;
+            return `<div class="homebody scroll min-h-0 flex-1 px-(--margin) pt-[18px] pb-6">${content}</div>`;
         };
-        root.querySelector('.centerbar')!.textContent = t('app.name');
+        const heading = root.querySelector<HTMLElement>('.centerbar')!;
+        heading.textContent = t('app.name');
+        heading.title = t('app.subtitle');
+        root.querySelector<HTMLElement>('.listbar-count')!.textContent = String(plans.length);
+        const createBtn = root.querySelector<HTMLElement>('#tm-create-btn')!;
+        const createHint = t('renderer.todo.edit.newTitle');
+        createBtn.querySelector('span')!.textContent = t('center.newTask');
+        createBtn.setAttribute('aria-label', createHint);
+        createBtn.title = createHint;
+        const sortValue = this.recentFirst ? 'recent' : 'created';
+        const sortHint = `${t('center.sort')} · ${t(this.recentFirst ? 'center.recent' : 'center.created')}`;
+        const sortOptions = [
+            { value: 'created', label: t('center.created'), leading: icon('sort') },
+            { value: 'recent', label: t('center.recent'), leading: icon('sort') }
+        ];
+        const sortSlot = root.querySelector<HTMLElement>('.plan-sort-slot')!;
+        if (!sortSlot.querySelector('#tm-plan-sort')) {
+            sortSlot.classList.add('plan-sort-select');
+            sortSlot.innerHTML = renderDropdownSelect({
+                id: 'tm-plan-sort',
+                label: sortHint,
+                value: sortValue,
+                options: sortOptions,
+                compact: true,
+                showLeading: true,
+                matchTriggerWidth: false,
+                minPanelWidth: 128,
+                panelAlign: 'end'
+            });
+            bindDropdownSelects(sortSlot);
+        }
+        const sortTrigger = sortSlot.querySelector<HTMLButtonElement>('#tm-plan-sort')!;
+        sortTrigger.title = sortHint;
+        sortTrigger.setAttribute('aria-label', sortHint);
+        const sortOptionsKey = sortOptions.map((option) => option.label).join('\n');
+        updateDropdownSelect(
+            sortTrigger,
+            sortValue,
+            sortOptionsKey !== this.planSortOptionsKey ? sortOptions : undefined
+        );
+        this.planSortOptionsKey = sortOptionsKey;
         const nav = root.querySelector<HTMLElement>('.tasklist')!;
         if (
             change &&
@@ -797,11 +957,18 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             this.planChange = undefined;
         }
         const markup = this.renderPlans(plans, selected);
-        // 工具栏不参与分组滚动，任务广播也不应重建正在使用的新建按钮和排序控件。
-        const toolbarChanged = markup.toolbar !== this.planMarkup.toolbar;
-        if (toolbarChanged) nav.querySelector('.planbar')!.innerHTML = markup.toolbar;
-        if (toolbarChanged || markup.options !== this.planMarkup.options) {
-            nav.querySelector('#chosen-task')!.innerHTML = markup.options;
+        // 切换任务下拉不参与分组滚动，任务广播也不应重建正在使用的切换控件。
+        const planbar = nav.querySelector<HTMLElement>('.planbar')!;
+        const pickerChanged = markup.picker !== this.planMarkup.picker;
+        planbar.toggleAttribute('data-empty', !selected);
+        if (pickerChanged) {
+            planbar.innerHTML = markup.picker;
+            bindDropdownSelects(planbar);
+        }
+        // 选项按内容比较（每次渲染都是新数组）；没有变化就不动正在使用的下拉
+        if (pickerChanged || JSON.stringify(markup.options) !== JSON.stringify(this.planMarkup.options)) {
+            const trigger = nav.querySelector<HTMLButtonElement>('#chosen-task');
+            if (trigger) updateDropdownSelect(trigger, selected?.id ?? '', markup.options);
         }
         // 同一操作的定义和执行广播可能接连到达，保留正在移动的行及其焦点。
         if (markup.rows !== this.planMarkup.rows) {
@@ -817,28 +984,45 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             item.title = clipped ? item.dataset.title! : '';
         };
         nav.onchange = (event) => {
-            const picker = event.target as HTMLSelectElement;
-            if (picker.id === 'chosen-task') return this.select(picker.value);
-            this.recentFirst = picker.value === 'recent';
-            this.render(false, picker.id);
+            const target = event.target as HTMLElement;
+            if (target.id === 'chosen-task') return this.select(target.getAttribute('value') ?? '');
+            if (target.id === 'tm-plan-sort') {
+                this.recentFirst = target.getAttribute('value') === 'recent';
+                this.render(false, target.id);
+            }
         };
         const navFocus = focusId && document.getElementById(focusId);
         if (navFocus && nav.contains(navFocus)) navFocus.focus({ preventScroll: true });
         // 新结果只更新导航，保留当前对话的订阅、选区与输入焦点。
         const content = root.querySelector<HTMLElement>('#page')!;
         if (run && content.querySelector<HTMLElement>('.reader')?.dataset.currentRun === run.id) {
+            this.historyTransition = undefined;
+            // 保留 .reader/task-view 实例，但上方栏头与配置区随当前状态同步，否则折叠/开关/全文在阅读态失效
+            if (selected) this.syncPlanOverview(content, selected, run);
             if (localeChanged || previousCount !== this.reading?.ids.length) {
                 content.querySelector('.turnbar')!.innerHTML = this.turnButtons(run);
             }
             if (!content.querySelector('task-view')) this.mountConversation(run);
             else if (this.reading?.readState === 'pending') this.markDisplayed(run);
+            this.bindHistory();
+            // 栏头/配置区被替换导致焦点落回 body 时恢复原焦点控件，与列表分支行为一致
+            if (focusId && (!document.activeElement || document.activeElement === document.body)) {
+                const control = document.getElementById(focusId);
+                if (control && content.contains(control)) control.focus({ preventScroll: true });
+            }
             return;
         }
-        const scroll = content.scrollTop;
+        const listScrollTop = content.querySelector<HTMLElement>('.history-scroll')?.scrollTop ?? 0;
         content.innerHTML = renderPage();
         if (run) this.mountConversation(run);
         this.bindHistory();
-        content.scrollTop = scroll;
+        const historyScroller = content.querySelector<HTMLElement>('.history-scroll');
+        if (historyScroller) historyScroller.scrollTop = listScrollTop;
+        if (this.historyTransition) {
+            const transition = this.historyTransition;
+            this.historyTransition = undefined;
+            this.playHistoryTransition(transition);
+        }
         if (!run && focusId) {
             const control = document.getElementById(focusId);
             if (control && content.contains(control)) control.focus({ preventScroll: true });
@@ -905,8 +1089,8 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         this.list = new ExecutionList();
         this.selectedTodoId = id;
         this.folded = this.expanded = false;
-        const page = this.querySelector('#page');
-        if (page) page.scrollTop = 0;
+        const historyScroll = this.querySelector<HTMLElement>('.history-scroll');
+        if (historyScroll) historyScroll.scrollTop = 0;
         if (this.updates) this.render(false, undefined, removedId);
     }
 
@@ -961,14 +1145,32 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
     }
 
     private showChoices(focus = 'quick') {
+        this.setEditing(true);
+        this.creationBack = null;
+        this.updateEditorHeader(this._t('renderer.todo.edit.newTitle'), this._t('center.choose'));
+        this.renderChoices();
+        // 从子界面回退时滑回选择界面；弹窗首次打开时滑轨已在选择界面，不会有多余动画
+        this.setEditorPane(false);
+        for (const button of this.querySelectorAll<HTMLButtonElement>('[data-create]')) {
+            button.onclick = () => {
+                if (button.dataset.create === 'quick') return this.openCreation();
+                if (button.dataset.create === 'templates') return this.showTemplates();
+                this.creationBack = () => this.showChoices('manual');
+                this.creationSource = 'manual';
+                void this._enterEditMode(null, 'cron').catch(() => this.feedback('failed'));
+            };
+            if (button.dataset.create === focus) button.focus();
+        }
+    }
+
+    /** 选择界面：滑轨左侧面板，只有三张创建方式卡片，标题栏固定在弹窗外层。 */
+    private renderChoices() {
         const t = (key: string) => escapeHtml(this._t(key));
         const choices = [
             ['quick', 'sparkle', 'renderer.todo.quickAdd', 'renderer.todo.quickAddPromptText'],
             ['templates', 'prompt-lines', 'center.templates', 'renderer.todo.templatesTitle'],
             ['manual', 'pen', 'center.manual', 'center.manualHint']
         ];
-        this.setEditing(true);
-        this.creationBack = null;
         const cards = choices.map(
             ([id, glyph, title, hint]) => `
             <button data-create="${id}" class="flex flex-col min-w-0 text-left rounded-xl border border-(--rule) hover:border-(--accent-border) hover:bg-(--linen) max-[661px]:grid max-[661px]:grid-cols-[auto_1fr_auto] max-[661px]:items-center max-[661px]:p-3 max-[661px]:gap-x-3">
@@ -980,20 +1182,9 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
                 </span>
             </button>`
         );
-        this.renderEditor(
-            this._t('renderer.todo.edit.newTitle'),
-            `<div class="tm-choices grid grid-cols-3 gap-3 p-5 max-[661px]:grid-cols-1 max-[661px]:p-3">${cards.join('')}</div>`,
-            ''
-        );
-        for (const button of this.querySelectorAll<HTMLButtonElement>('[data-create]')) {
-            button.onclick = () => {
-                if (button.dataset.create === 'quick') return this.openCreation();
-                if (button.dataset.create === 'templates') return this.showTemplates();
-                this.creationBack = () => this.showChoices('manual');
-                void this._enterEditMode(null, 'cron').catch(() => this.feedback('failed'));
-            };
-            if (button.dataset.create === focus) button.focus();
-        }
+        this.querySelector('#tm-pane-home')!.innerHTML = `
+            <div class="tm-choices grid grid-cols-3 gap-3 p-5 max-[661px]:grid-cols-1 max-[661px]:p-3">${cards.join('')}</div>`;
+        this._observeEditorPanes();
     }
 
     private showTemplates(category = 'all', scroll = 0, focus?: string) {
@@ -1012,8 +1203,8 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             </button>`
         );
         this.creationBack = () => this.showChoices('templates');
+        this.creationSource = 'templates';
         this.renderEditor(
-            this._t('center.templates'),
             `
             <div class="flex flex-wrap gap-1 px-4 py-3 border-b border-(--rule)">${filters.join('')}</div>
             <div class="tm-templates overflow-y-auto min-h-0 px-3">${rows.join('')}</div>`,
@@ -1047,8 +1238,9 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         this.action = {};
         this.setEditing(true);
         this.creationBack = () => this.showChoices('quick');
+        this.creationSource = 'quick';
         const title = this._t('renderer.todo.quickAdd');
-        this.renderEditor(title, '', '');
+        this.renderEditor('', '');
         const draft = this.appText('renderer.automation.createDraft');
         openCreation(this.querySelector<HTMLElement>('#tm-quick')!, title, draft, () => this.feedback('failed'));
     }
@@ -1059,20 +1251,70 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         this.action = {};
         this.disposeEditor();
         const quick = this.querySelector<HTMLElement>('#tm-quick')!;
-        if (!quick.hidden) discardCreation(quick);
-        if (back && previous) return previous();
-        this.setEditing(false);
-        this.querySelector('#tm-detail-scroll')!.replaceChildren();
-        this.querySelector('#tm-detail-footer')!.replaceChildren();
+        if (back && previous) {
+            // 返回选择页时详情面板立即 visibility:hidden，可同步清掉 quick 避免切到手动表单时残留叠放
+            if (!quick.hidden) discardCreation(quick);
+            return previous();
+        }
+        // 面板内容等淡出动画结束再清，否则弹窗会先闪一下空壳
+        this.setEditing(false, () => {
+            if (!quick.hidden) discardCreation(quick);
+            this.querySelector('#tm-detail-scroll')!.replaceChildren();
+            this.querySelector('#tm-detail-footer')!.replaceChildren();
+            this.querySelector('#tm-pane-home')!.replaceChildren();
+            // 关闭后滑轨回到选择界面：下次打开直接落在选择界面，不会看到回退动画
+            this.setEditorPane(false, false);
+        });
         this.querySelector<HTMLElement>(previous === undefined ? '[data-action=edit]' : '#tm-create-btn')?.focus({
             preventScroll: true
         });
     }
 
-    private setEditing(editing: boolean) {
+    /**
+     * 打开/关闭创建弹窗。关闭时先播淡出动画，动画结束后再隐藏并把内容清空（done）。
+     * 淡出未结束就重开或再次关闭时，先把上一次挂起的清理执行掉，避免残留旧草稿被 openCreation 复用。
+     */
+    private setEditing(editing: boolean, done?: () => void) {
         this.isEditing = editing;
+        const overlay = this.querySelector<HTMLElement>('#tm-right')!;
+        const editor = overlay.querySelector<HTMLElement>('.tm-editor')!;
+        clearTimeout(this._editorAnimTimer);
+        const pendingCleanup = this._editorCloseCleanup;
+        this._editorCloseCleanup = undefined;
+        pendingCleanup?.();
         this.querySelector('.tm-center')?.toggleAttribute('inert', editing);
-        this.querySelector<HTMLElement>('#tm-right')!.hidden = !editing;
+        if (editing) {
+            editor.removeAttribute('inert');
+            if (!overlay.hidden) {
+                overlay.classList.add('is-visible');
+                return;
+            }
+            overlay.hidden = false;
+            // 先提交一帧「尚未就绪」的布局，同一帧里加 is-visible 不会播放过渡
+            void overlay.offsetWidth;
+            overlay.classList.add('is-visible');
+            return;
+        }
+        editor.setAttribute('inert', '');
+        overlay.classList.remove('is-visible');
+        const cleanup = done ?? (() => {});
+        const finish = () => {
+            if (this._editorCloseCleanup !== cleanup || this.isEditing) return;
+            this._editorCloseCleanup = undefined;
+            overlay.hidden = true;
+            cleanup();
+        };
+        if (overlay.hidden || this._reducedMotion()) {
+            overlay.hidden = true;
+            cleanup();
+            return;
+        }
+        this._editorCloseCleanup = cleanup;
+        this._editorAnimTimer = setTimeout(finish, EDITOR_FADE_MS);
+    }
+
+    private _reducedMotion(): boolean {
+        return globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
     }
 
     private plans(): ExecutionSource[] {
@@ -1144,28 +1386,36 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             const current = p.id === selected?.id;
             const title = escapeHtml(p.title);
             const id = escapeHtml(p.id);
-            const info = escapeHtml(p.todo ? this.schedule(p.todo) : t('center.noAutoTrigger'));
+            const rawInfo = p.todo ? this.schedule(p.todo) : t('center.noAutoTrigger');
+            const info = escapeHtml(rawInfo);
             const count = p.runs.filter((r) => r.unread).length;
-            const unread = count ? escapeHtml(this.appText('renderer.sidebar.groupUnreadCount', { count })) : '';
-            const optionInfo = p.todo && titles.get(p.title)! > 1 ? ' · ' + info : '';
-            const option = `<option value="${id}" ${current ? 'selected' : ''}>${title}${unread ? ' ' + unread : ''}${optionInfo}</option>`;
+            const unreadCount = count ? this.appText('renderer.sidebar.groupUnreadCount', { count }) : '';
+            const unread = unreadCount ? escapeHtml(unreadCount) : '';
+            const optionInfo = p.todo && titles.get(p.title)! > 1 ? ' · ' + rawInfo : '';
+            // 下拉项按纯文本渲染（组件内部统一转义）：未读计数与重名补充说明直接拼在标题后
+            const option: DropdownOption = {
+                value: p.id,
+                label: `${p.title}${unreadCount ? ' ' + unreadCount : ''}${optionInfo}`
+            };
             const trigger = p.todo?.trigger;
             const kind = trigger?.type;
-            const button = `<button class="taskentry col-span-full flex w-full items-start text-left justify-start py-1 px-2 gap-1.5 rounded-lg" id="tm-plan-${id}" data-id="${id}" data-title="${title} · ${info}" ${current ? 'aria-current="true"' : ''}>
-                <span class="shrink-0 grid place-items-center h-[1.45em] text-(--quiet) [&_.ico]:text-[length:var(--glyph)]">${icon(!p.todo ? 'clockline' : kind === 'cron' ? 'repeat' : kind === 'event' ? 'trigger' : kind === 'scheduled' ? 'clockline' : 'padlock')}</span>
-                <span class="min-w-0 flex-1"><span class="flex items-baseline gap-1.5"><strong class="truncate font-normal fs-base">${title}</strong>${count ? `<small class="unread-num sb-group-badge max-w-[75%]!">${unread}</small>` : ''}</span>
-                <small class="entry-info block truncate text-(--quiet) font-normal fs-xs mt-0.5 tabular-nums leading-[1.4]">${info}${renderAdvancedCron(trigger)}</small></span></button>`;
+            const cronHtml = renderAdvancedCron(trigger);
+            const button = `<button class="taskentry col-span-full flex w-full items-start text-left justify-start py-2 px-2 gap-1.5 rounded-lg" id="tm-plan-${id}" data-id="${id}" data-title="${title} · ${info}" ${current ? 'aria-current="true"' : ''}>
+                <span class="shrink-0 grid place-items-center h-[19px] text-(--quiet) [&_.ico]:text-[length:var(--glyph)]">${icon(!p.todo ? 'clockline' : kind === 'cron' ? 'repeat' : kind === 'event' ? 'trigger' : kind === 'scheduled' ? 'clockline' : 'padlock')}</span>
+                <span class="min-w-0 flex-1"><span class="flex items-baseline gap-1.5"><strong class="truncate font-normal fs-base leading-[1.4]">${title}</strong>${count ? `<small class="unread-num sb-group-badge max-w-[75%]!">${unread}</small>` : ''}</span>
+                <small class="entry-info block truncate text-(--quiet) font-normal fs-xs mt-1 tabular-nums leading-[1.4]">${info}${cronHtml ? ` - ${cronHtml}` : ''}</small></span></button>`;
             return { option, button };
         };
-        const options: string[] = [];
+        const options: DropdownOption[] = [];
         const sections: string[] = [];
         for (const [key, members] of Object.entries(groups)) {
             if (!members.length) continue;
-            const title = escapeHtml(t('center.' + key));
+            const groupTitle = t('center.' + key);
+            const title = escapeHtml(groupTitle);
             const items = members.map(entry);
-            options.push(`<optgroup label="${title}">${items.map((item) => item.option).join('')}</optgroup>`);
+            options.push(...items.map((item) => ({ ...item.option, group: groupTitle })));
             const open = !this.collapsed[key];
-            sections.push(`<section class="[&+section]:mt-3" data-plan-group="${key}">
+            sections.push(`<section class="[&+section]:mt-4" data-plan-group="${key}">
                 <h3 class="mb-1 text-(--quiet)">
                     <button id="group-${key}" data-group="${key}" aria-expanded="${open}" class="w-full min-h-7 px-2 justify-start border-0 whitespace-nowrap fs-sm font-normal">
                         ${title}<span class="tabular-nums">${items.length}</span>
@@ -1174,35 +1424,55 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
                 ${open ? items.map((item) => item.button).join('') : ''}
             </section>`);
         }
-        const sort = escapeHtml(t('center.sort'));
-        const order = escapeHtml(t(this.recentFirst ? 'center.recent' : 'center.created'));
-        const heading = escapeHtml(t('center.taskList'));
-        const create = escapeHtml(t('renderer.todo.edit.newTitle'));
-        const toolbar = `<h2 class="min-w-0 flex-1 truncate pl-2" title="${heading}" ${selected ? 'hidden' : ''}>${heading}</h2>
-            <div class="taskselector hidden min-w-0 flex-1 @max-[691px]:flex items-center gap-3 text-(--quiet)" ${selected ? '' : 'hidden'}>
+        // 切换任务下拉同样用 od-dropdown：原生 select 的展开菜单由系统绘制，跨平台观感差异大
+        const picker = `<div class="taskselector flex min-w-0 flex-1 items-center gap-3 text-(--quiet)" ${selected ? '' : 'hidden'}>
                 <label class="@max-[541px]:sr-only" for="chosen-task">${escapeHtml(t('center.switch'))}</label>
-                <select id="chosen-task" class="min-w-0 flex-1 min-h-[30px] max-w-[285px] px-[9px] rounded-lg text-(--ink) cursor-pointer"></select>
-            </div>
-            <label class="relative flex items-center justify-center gap-1 min-h-[34px] mr-auto @min-[691px]:ml-2" title="${sort} · ${order}" ${selected ? '' : 'hidden'}>
-                ${icon('sort')}<span class="truncate leading-tight @max-[691px]:hidden">${order}</span>
-                <select id="plan-sort" aria-label="${sort}" class="absolute inset-0 opacity-0 size-full cursor-pointer"><option value="created" ${this.recentFirst ? '' : 'selected'}>${escapeHtml(t('center.created'))}</option><option value="recent" ${this.recentFirst ? 'selected' : ''}>${escapeHtml(t('center.recent'))}</option></select>
-            </label>
-            <button id="tm-create-btn" data-action="create" aria-haspopup="dialog" aria-label="${create}" title="${create}" class="shrink-0 min-h-[34px] rounded-lg border-0 gap-[7px] font-semibold">
-                <i class="fa-solid fa-plus fs-sm" aria-hidden="true"></i><span class="truncate">${escapeHtml(t('center.newTask'))}</span>
-            </button>`;
-        return { toolbar, options: options.join(''), rows: `<div class="grid grid-cols-1">${sections.join('')}</div>` };
+                ${renderDropdownSelect({
+                    id: 'chosen-task',
+                    label: t('center.switch'),
+                    value: selected?.id ?? '',
+                    options,
+                    compact: true,
+                    matchTriggerWidth: false,
+                    style: 'flex:1 1 0%; min-width:0; max-width:285px; width:auto'
+                })}
+            </div>`;
+        return { picker, options, rows: `<div class="grid grid-cols-1">${sections.join('')}</div>` };
     }
 
-    private renderPlan(source: ExecutionSource) {
+    /** 阅读态只按最新模板替换上方栏头与配置区（内容没变时不动 DOM），不重建下方 .reader/task-view。 */
+    private syncPlanOverview(content: HTMLElement, source: ExecutionSource, activeRun: Run) {
+        const holder = document.createElement('div');
+        holder.innerHTML = this.renderPlan(source, activeRun);
+        const nextHeader = holder.querySelector('.detailhead');
+        const currentHeader = content.querySelector('.detailhead');
+        if (nextHeader && currentHeader && nextHeader.outerHTML !== currentHeader.outerHTML) {
+            currentHeader.replaceWith(nextHeader);
+        }
+        const nextBody = holder.querySelector('.detailbody');
+        const currentBody = content.querySelector('.detailbody');
+        if (nextBody && currentBody && nextBody.outerHTML !== currentBody.outerHTML) {
+            currentBody.replaceWith(nextBody);
+        }
+    }
+
+    private renderPlan(source: ExecutionSource, activeRun?: Run) {
         const { todo } = source;
         const t = this._t;
         const label = (key: string) => escapeHtml(t('center.' + key));
         const title = escapeHtml(source.title);
-        const panel = (actions: string, config = '') => `<section class="detailpane">
-            <header class="detailhead [@media(min-height:540px)]:sticky top-0 gap-3.5 @max-[651px]:gap-[9px] z-2 flex items-center justify-between bg-(--paper) py-[11px] px-(--inset) border-b border-(--hairline)">
+        // 下方「执行历史」区域承载执行列表或单条执行详情；上方栏头与任务配置始终保留，天然避开窗口拖拽区。
+        const lower = activeRun
+            ? `<section class="reader relative isolate flex min-h-0 flex-1 flex-col pb-4" data-current-run="${escapeHtml(activeRun.id)}">
+                <div class="turnbar flex flex-none flex-wrap items-center justify-end min-h-10 gap-x-2 py-1 mx-(--inset) border-b border-(--rule)">${this.turnButtons(activeRun)}</div>
+                <div class="thread-area relative flex min-h-0 flex-1 flex-col"></div></section>`
+            : `<div class="history-scroll scroll min-h-0 flex-1 px-(--inset) pb-4">${this.history(source)}</div>`;
+        const panel = (actions: string, config = '') => `<section class="detailpane flex min-h-0 flex-1 flex-col">
+            <header class="detailhead flex-none gap-3.5 @max-[651px]:gap-[9px] z-2 flex items-center justify-between bg-(--paper) px-(--inset) border-b border-(--rule)">
                 <h2 class="min-w-0 truncate" id="detailtitle" title="${title}">${title}</h2>${actions}
             </header>
-            <div class="detailbody px-(--inset) pt-2.5 pb-6">${config}${this.history(source)}</div></section>`;
+            ${config ? `<div class="detailbody flex flex-none flex-col px-(--inset) pt-2">${config}</div>` : ''}
+            <div class="history-region flex min-h-0 flex-1 flex-col">${lower}</div></section>`;
         if (!todo)
             return panel(
                 '',
@@ -1224,16 +1494,15 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         const paused = t('center.disabledHint');
         const deleteTask = escapeHtml(this.appText('renderer.sidebar.deleteTask'));
         const layout =
-            'grid grid-cols-3 gap-x-8 gap-y-4 px-[18px] @max-[711px]:gap-x-5 @max-[711px]:gap-y-3.5 @max-[711px]:px-3.5 @max-[421px]:px-3';
+            'grid grid-cols-3 gap-x-6 gap-y-3 px-4 @max-[711px]:gap-x-4 @max-[711px]:gap-y-3 @max-[711px]:px-3.5 @max-[421px]:px-3';
         const keyline = 'keyline flex items-center gap-1.5 text-(--quiet) fs-md leading-normal flex-none';
         const field = (key: string, glyph: string, name: string, value: string, note = '') => {
             const text = escapeHtml(value);
             const style =
-                key === 'event' || key === 'time'
-                    ? 'text-balance fs-lg font-semibold tabular-nums @min-[651px]:mt-0.5'
-                    : 'truncate';
+                key === 'event' || key === 'time' ? 'text-balance fs-base font-semibold tabular-nums' : 'truncate';
             const inherited = (key === 'space' && defaultSpace) || (key === 'model' && defaultModel);
-            const valueHtml = `<span class="value ${style}" title="${text}">${text}${key === 'time' ? renderAdvancedCron(todo.trigger) : ''}</span>`;
+            const cronHtml = key === 'time' ? renderAdvancedCron(todo.trigger) : '';
+            const valueHtml = `<span class="value ${style}" title="${text}">${text}${cronHtml ? ` - ${cronHtml}` : ''}</span>`;
             return `<div class="field flex min-w-0 gap-[9px] @max-[711px]:gap-1.5" data-field="${key}">
                 <span class="${keyline}">${icon(glyph)}${escapeHtml(t(name))}</span>
                 ${inherited ? `<span class="flex flex-1 min-w-0 items-center">${valueHtml}<small class="shrink-0 max-w-[75%]! truncate fs-sm text-(--quiet)" title="${escapeHtml(tag)}">${escapeHtml(suffix)}</small></span>` : valueHtml}
@@ -1253,19 +1522,19 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             <button class="detail-action drop-task @max-[441px]:w-[30px]" data-action="delete" title="${deleteTask}">${icon('trash')}<span class="@max-[441px]:hidden">${deleteTask}</span></button></div>`;
         return panel(
             actions,
-            `<section class="configarea mb-2.5">
-            <div class="sectionbar flex items-center justify-between gap-2 min-h-[30px] mb-[7px]"><h2><button data-action="fold" class="configtoggle p-0 gap-[7px] [&_.ico]:text-(--quiet)" aria-expanded="${!this.folded}">${label('config')}${icon(this.folded ? 'right' : 'down')}</button></h2>
+            `<section class="configarea mb-2">
+            <div class="sectionbar flex items-center justify-between gap-2 min-h-[28px] mb-1.5"><h2><button data-action="fold" class="configtoggle p-0 gap-[7px] [&_.ico]:text-(--quiet)" aria-expanded="${!this.folded}">${label('config')}${icon(this.folded ? 'right' : 'down')}</button></h2>
             ${this.folded ? `<span class="muted @max-[421px]:hidden flex-1 truncate ml-1.5 fs-md text-(--muted)">${escapeHtml(schedule + ' · ' + space + (defaultSpace ? suffix : ''))}</span>` : ''}
             ${locked ? '' : `<button data-action="edit" class="detail-action">${icon('pen')}${escapeHtml(t('renderer.todo.edit.editTitle'))}</button>`}</div>
             ${
                 this.folded
                     ? ''
-                    : `<div class="config rounded-xl"><div class="instructions ${layout} @max-[520px]:gap-3 py-3 [&_.keyline]:font-medium @max-[520px]:flex @max-[520px]:flex-col">
+                    : `<div class="config rounded-xl"><div class="instructions ${layout} @max-[520px]:gap-3 py-2.5 [&_.keyline]:font-medium @max-[520px]:flex @max-[520px]:flex-col">
                 <div class="prompt min-w-0 @min-[651px]:col-span-2"><div class="${keyline}">${icon('prompt-lines')}${escapeHtml(t('renderer.todo.edit.labelContent'))}
                 <button class="link ml-auto border-0 py-0" data-action="more" hidden>${label(this.expanded ? 'less' : 'full')}</button></div>
-                <p class="whitespace-pre-wrap leading-[1.8] mt-1.5 @max-[651px]:mt-1 ${this.expanded ? 'full' : 'line-clamp-2 @min-[520px]:leading-normal @max-[520px]:line-clamp-1'}">${escapeHtml(todo.content)}</p></div>
+                <p class="whitespace-pre-wrap leading-[1.8] mt-1 @max-[651px]:mt-1 ${this.expanded ? 'full' : 'line-clamp-2 @min-[520px]:leading-normal @max-[520px]:line-clamp-1'}">${escapeHtml(todo.content)}</p></div>
                 ${field(todo.trigger?.type === 'event' ? 'event' : 'time', 'plan-clock', 'center.schedule', schedule, this._nextRunHint(todo))}</div>
-                <div class="attrs ${layout} py-2.5 bg-(--paper) border-t border-(--rule) rounded-b-[11px]">${field('space', 'folder', 'renderer.todo.edit.labelWorkspace', space)}${field('model', 'cube', 'renderer.todo.edit.labelModel', model)}${field('delivery', 'paper-plane', 'renderer.todo.edit.labelDeliver', todo.deliver?.recipientId || t('center.local'))}</div></div>`
+                <div class="attrs ${layout} py-2 bg-(--paper) border-t border-(--rule) rounded-b-[11px]">${field('space', 'folder', 'renderer.todo.edit.labelWorkspace', space)}${field('model', 'cube', 'renderer.todo.edit.labelModel', model)}${field('delivery', 'paper-plane', 'renderer.todo.edit.labelDeliver', todo.deliver?.recipientId || t('center.local'))}</div></div>`
             }
             </section>`
         );
@@ -1282,28 +1551,34 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         this.pageObserver?.disconnect();
         const page = this.querySelector<HTMLElement>('#page')!;
         page.onchange = null;
-        if (this.reading) return;
         const list = this.list;
         const all = page.querySelector<HTMLInputElement>('#batch-select');
-        if (all) all.indeterminate = !!list.selected?.size && list.selected.size < list.matches.length;
-        const header = page.querySelector<HTMLElement>('.detailhead');
         const bar = page.querySelector<HTMLElement>('.history-head');
+        const scrollBox = page.querySelector<HTMLElement>('.history-scroll');
         const prompt = page.querySelector<HTMLElement>('.prompt p');
         const more = page.querySelector<HTMLButtonElement>('[data-action=more]');
         const updatePreview = () => {
             if (prompt && more) more.hidden = !this.expanded && prompt.scrollHeight <= prompt.clientHeight + 1;
         };
         updatePreview();
-        if (header && bar && typeof ResizeObserver !== 'undefined') {
+        if (bar) page.style.setProperty('--tools-height', bar.offsetHeight + 'px');
+        if (typeof ResizeObserver !== 'undefined' && (bar || prompt)) {
             this.layoutObserver = new ResizeObserver(() => {
                 updatePreview();
-                const fixed = page.clientHeight - header.offsetHeight - bar.offsetHeight >= 160;
-                bar.toggleAttribute('data-sticky', fixed);
-                page.style.setProperty('--title-height', header.offsetHeight + 'px');
-                page.style.setProperty('--tools-height', (fixed ? bar.offsetHeight : 0) + 'px');
+                // 工具栏常驻吸顶于列表滚动容器顶部，只需同步 scroll-margin-top 偏移
+                if (bar) page.style.setProperty('--tools-height', bar.offsetHeight + 'px');
             });
-            for (const el of [page, header, bar]) this.layoutObserver.observe(el);
+            for (const el of [page, bar, prompt]) if (el) this.layoutObserver.observe(el);
         }
+        // 上方配置的预览测量与尺寸监听在阅读态同样需要；以下仅为历史列表专属绑定
+        if (this.reading) return;
+        // 时间列宽按当前 locale 实测（含 3px 余量），与侧边栏时间列同一口径；
+        // 量不出来时保留上一次写入的宽度，交给 CSS 的 91px 兜底
+        const stampWidth = measureRunStampWidth(page, this._t);
+        if (stampWidth > 0) page.style.setProperty('--tm-run-stamp-width', `${stampWidth}px`);
+        // 筛选下拉是 od-dropdown（自绘面板），每次重渲染后都要重新绑定展开交互
+        bindDropdownSelects(page);
+        if (all) all.indeterminate = !!list.selected?.size && list.selected.size < list.matches.length;
         const end = page.querySelector('.history-end');
         if (end && typeof IntersectionObserver !== 'undefined') {
             this.pageObserver = new IntersectionObserver(
@@ -1313,7 +1588,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
                         this.render();
                     }
                 },
-                { root: page, rootMargin: '200px' }
+                { root: scrollBox ?? page, rootMargin: '200px' }
             );
             this.pageObserver.observe(end);
         }
@@ -1323,7 +1598,10 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             if (input === all) list.selected = new Set(input.checked ? list.matches.map((r) => r.id) : []);
             else if (check) list.toggle(check);
             else if (filter) {
-                list.filter[filter] = input.type === 'checkbox' ? (input.checked ? 'yes' : '') : input.value;
+                // 筛选下拉是 od-dropdown（button 触发器），选中值写在 value 属性上：
+                // jsdom 的 button.value 不反射该属性，取属性对两边都成立
+                const value = input instanceof HTMLSelectElement ? input.value : (input.getAttribute('value') ?? '');
+                list.filter[filter] = input.type === 'checkbox' ? (input.checked ? 'yes' : '') : value;
                 if (filter === 'period') {
                     delete list.filter.from;
                     delete list.filter.until;
@@ -1374,14 +1652,27 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         const call = (method: string, ...args: unknown[]) => window.applicationAPI.callMainWorld(method, ...args);
         switch (action) {
             case 'filters':
-                list.showFilters = !list.showFilters;
+                // 筛选与批量互斥：批量态点筛选直接切到筛选（关批量、开筛选）；
+                // 普通态再次点击取消筛选
+                if (list.selected) {
+                    list.selected = undefined;
+                    list.showFilters = true;
+                } else {
+                    list.showFilters = !list.showFilters;
+                }
                 break;
             case 'reset':
                 list.filter = {};
                 list.anchor = undefined;
                 break;
             case 'batch':
-                list.selected = new Set();
+                // 批量与筛选互斥：批量态再次点击「批量操作」取消批量；进入批量时退出筛选
+                if (list.selected) {
+                    list.selected = undefined;
+                } else {
+                    list.selected = new Set();
+                    list.showFilters = false;
+                }
                 break;
             case 'done':
                 list.selected = undefined;
@@ -1423,13 +1714,23 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
                 return this.revealLatest();
             case 'stop': {
                 const run = this.runs.find((r) => r.id === id);
-                if (run?.taskId && isActiveRun(run)) await window.taskManagerAPI.stopTask(run.taskId);
+                if (run?.taskId && isRunBusy(run)) await window.taskManagerAPI.stopTask(run.taskId);
                 return;
             }
             default:
                 return;
         }
-        this.render(false, action === 'batch' ? 'batch-select' : action === 'done' ? 'batch-start' : button.id);
+        // 焦点落在切换后仍存在的元素上：进入批量 → 全选框；退出批量 → 批量操作按钮（批量条已消失）
+        this.render(
+            false,
+            action === 'batch'
+                ? list.selected
+                    ? 'batch-select'
+                    : 'batch-start'
+                : action === 'done'
+                  ? 'batch-start'
+                  : button.id
+        );
     }
 
     private revealLatest() {
@@ -1451,7 +1752,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         const list = this.list;
         const t = this._t;
         try {
-            const targets = chosen.filter((r) => !isActiveRun(r)).map(({ id, automationId }) => ({ id, automationId }));
+            const targets = chosen.filter((r) => !isRunBusy(r)).map(({ id, automationId }) => ({ id, automationId }));
             const plan = await window.applicationAPI.callMainWorld('prepareScheduledRunDeletion', targets);
             if (list !== this.list) return;
             const count = plan.targets.length;
@@ -1488,14 +1789,14 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
     private openRun(id: string, fromNotification = false) {
         if (!this.runs.some((r) => r.id === id)) return;
         this.savePosition();
+        const previousRunId = this.reading?.id;
         const { ids, scroll } = this.reading ?? {
             ids: this.list.matches.map((r) => r.id),
-            scroll: fromNotification ? undefined : (this.querySelector('#page')?.scrollTop ?? 0)
+            scroll: fromNotification ? undefined : (this.querySelector<HTMLElement>('.history-scroll')?.scrollTop ?? 0)
         };
         this.reading = { id, ids, scroll };
+        if (previousRunId !== id) this.historyTransition = 'enter';
         this.render();
-        const page = this.querySelector('#page');
-        if (page) page.scrollTop = 0;
         this.querySelector<HTMLElement>('#return-to-results')?.focus({ preventScroll: true });
     }
 
@@ -1505,13 +1806,26 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         const { id, scroll } = this.reading;
         this.reading = undefined;
         this.list.anchor = id;
+        this.historyTransition = 'back';
         this.render();
         const page = this.querySelector<HTMLElement>('#page')!;
+        const scroller = this.querySelector<HTMLElement>('.history-scroll') ?? page;
         const row = page.querySelector<HTMLElement>('.record.anchored .recordbtn');
         if (scroll === undefined) row?.scrollIntoView?.({ block: 'nearest' });
-        else page.scrollTop = scroll;
+        else scroller.scrollTop = scroll;
         if (!row && this.list.filter.unread) this.feedback('alreadyRead');
         (row ?? page.querySelector<HTMLElement>('[data-action=filters]'))?.focus({ preventScroll: true });
+    }
+
+    private playHistoryTransition(kind: 'enter' | 'back') {
+        const el =
+            kind === 'enter'
+                ? this.querySelector<HTMLElement>('.reader')
+                : this.querySelector<HTMLElement>('.history-region .history');
+        if (!el) return;
+        const cls = kind === 'enter' ? 'tm-enter-reader' : 'tm-back-history';
+        el.classList.add(cls);
+        el.addEventListener('animationend', () => el.classList.remove(cls), { once: true });
     }
 
     private turnButtons(run: Run) {
@@ -1519,7 +1833,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         const index = ids.indexOf(run.id);
         const step = (action: string, key: string, glyph: string, disabled: boolean) => {
             const label = escapeHtml(this._t('center.' + key));
-            return `<button class="min-h-[30px] gap-1 py-0 px-[7px] fs-md text-(--muted) @max-[651px]:px-1" data-action="${action}" ${disabled ? 'disabled' : ''}>${icon(glyph)}${label}</button>`;
+            return `<button class="min-h-[30px] gap-1 py-0 px-[10px] fs-md text-(--muted) @max-[651px]:px-1" data-action="${action}" ${disabled ? 'disabled' : ''}>${icon(glyph)}${label}</button>`;
         };
         const date = new Date(run.triggeredAt);
         const triggered = this._t('center.triggeredAt', { time: formatDate(date, this._t) });
@@ -1534,7 +1848,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
     // 首屏和执行完成可能先后到达。每次打开只标读一次，避免刷新覆盖用户的撤销。
     private markDisplayed(run: Run) {
         if (!this.isConnected || this.reading?.id !== run.id || this.reading.readState === 'seen') return;
-        const pending = isActiveRun(run) || document.hidden || window.frameElement?.checkVisibility() === false;
+        const pending = isRunBusy(run) || document.hidden || window.frameElement?.checkVisibility() === false;
         this.reading.readState = pending ? 'pending' : 'seen';
         if (pending || !run.unread) return;
         run.unread = false;
@@ -1549,12 +1863,12 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
     private mountConversation(run: Run) {
         const host = this.querySelector<HTMLElement>('.thread-area')!;
         const unavailable = () => {
-            host.innerHTML = `<div class="empty"><h2>${escapeHtml(run.summary || (isActiveRun(run) ? this.appText('renderer.sidebar.running') : this._t('center.unavailable')))}</h2>
+            host.innerHTML = `<div class="empty"><h2>${escapeHtml(run.summary || (isRunBusy(run) ? this.appText('renderer.sidebar.running') : this._t('center.unavailable')))}</h2>
                 ${run.summary ? escapeHtml(this._t('center.unavailable')) : ''}</div>`;
         };
         if (!run.taskId || this.unavailable.has(run.id)) {
             unavailable();
-            if (!isActiveRun(run)) this.markDisplayed(run);
+            if (!isRunBusy(run)) this.markDisplayed(run);
             return;
         }
         // 同一对话的旧键一起处理，避免发出草稿后切到另一期又恢复更早的内容。
@@ -1597,24 +1911,121 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         host.replaceChildren(view);
     }
 
-    private renderEditor(title: string, body: string, submit: string) {
+    private renderEditor(body: string, submit: string, title?: string) {
         const cancel = escapeHtml(this._t('renderer.todo.common.cancel'));
-        const choosing = this.creationBack === null;
-        const back = escapeHtml(this._t('center.back'));
-        this.querySelector('#tm-detail-scroll')!.innerHTML = `
-            <div class="tm-detail-header flex items-center justify-between gap-3 px-5 py-[17px] border-b border-(--tm-border)">
-                ${choosing ? `<span class="grid place-items-center size-9 rounded-xl bg-(--accent) text-(--paper)"><i class="fa-solid fa-plus fs-lg" aria-hidden="true"></i></span>` : ''}
-                ${this.creationBack ? `<button id="tm-back" class="grid place-items-center size-7 rounded-lg hover:bg-(--tm-surface-hover)" aria-label="${back}" title="${back}">${icon('back')}</button>` : ''}
-                <div id="tm-panel-title" class="flex-1 min-w-0 wrap-anywhere text-[length:calc(var(--fs-base)*17/13)] font-semibold text-(--tm-text) leading-[1.35]">${escapeHtml(title)}
-                    ${choosing ? `<small class="block mt-1 fs-md font-normal text-(--quiet)">${escapeHtml(this._t('center.choose'))}</small>` : ''}
-                </div>
-                <button class="tm-detail-close size-7 flex-none grid place-items-center rounded-lg text-(--tm-text-muted) fs-lg hover:bg-(--tm-surface-hover) hover:text-(--tm-text-secondary)" id="tm-edit-cancel-top" title="${cancel}" aria-label="${cancel}"><i class="fas fa-xmark"></i></button>
-            </div>${body}`;
+        const choosing = this.creationBack != null;
+        // 创建流程里标题栏跟着入口走（手动创建自动化任务），左上角是返回按钮；
+        // 直接编辑已有任务时仍是编辑页自己的标题（title）与应用图标。
+        const source = choosing ? this._creationSourceText() : undefined;
+        this.updateEditorHeader(source?.title ?? title ?? '', source?.hint ?? '', choosing);
+        this.querySelector('#tm-detail-scroll')!.innerHTML = body;
         this.querySelector('#tm-detail-footer')!.innerHTML =
-            submit && `<button class="${BUTTON}" id="tm-edit-cancel">${cancel}</button>${submit}`;
+            submit &&
+            `<button class="${BUTTON}" id="tm-edit-cancel" data-action="close-editor">${cancel}</button>${submit}`;
+        this.bindEditorClose();
+        // 从选择界面进入子界面才滑动；直接编辑已有任务时弹窗才刚打开，不做横向动画
+        this.setEditorPane(true, choosing);
+        this._observeEditorPanes();
+    }
+
+    /** 子界面标题栏文案：入口名 + 「自动化任务」，副标题沿用该入口卡片的说明。 */
+    private _creationSourceText(): { title: string; hint: string } {
+        const source = this.creationSource ?? 'manual';
+        const hints = {
+            quick: 'renderer.todo.quickAddPromptText',
+            templates: 'renderer.todo.templatesTitle',
+            manual: 'center.manualHint'
+        };
+        return { title: this._t(`center.createTitle.${source}`), hint: this._t(hints[source]) };
+    }
+
+    /**
+     * 标题栏：左侧在选择界面与编辑页显示应用图标，在创建子界面换成返回按钮；
+     * 标题与副标题跟随当前界面。
+     */
+    private updateEditorHeader(title: string, hint: string, back = false): void {
+        const close = this.querySelector<HTMLElement>('#tm-right [data-action="close-editor"]')!;
+        const cancel = this._t('renderer.todo.common.cancel');
+        close.title = cancel;
+        close.setAttribute('aria-label', cancel);
+        const label = escapeHtml(this._t('center.back'));
+        this.querySelector('#tm-panel-lead')!.innerHTML = back
+            ? `<button id="tm-back" class="grid place-items-center size-9 rounded-xl text-(--tm-text-secondary) hover:bg-(--tm-surface-hover)" aria-label="${label}" title="${label}">${icon('back')}</button>`
+            : `<span class="tm-editor-badge grid place-items-center size-9 rounded-xl" aria-hidden="true">${icon('automation')}</span>`;
         this.querySelector('#tm-back')?.addEventListener('click', () => this.closeEditor(true));
-        for (const button of this.querySelectorAll<HTMLElement>('#tm-edit-cancel-top, #tm-edit-cancel'))
+        this.querySelector('#tm-panel-title')!.textContent = title;
+        this.querySelector('#tm-panel-hint')!.textContent = hint;
+    }
+
+    /** 选择界面与子界面的关闭按钮各自渲染，统一关闭整个弹窗。 */
+    private bindEditorClose(): void {
+        for (const button of this.querySelectorAll<HTMLElement>('[data-action="close-editor"]'))
             button.onclick = () => this.closeEditor();
+    }
+
+    /**
+     * 在滑轨两块面板间切换：选择界面在左、子界面在右，整条滑轨平移一屏。
+     * animate=false 用于弹窗首次打开或关闭时直接定位，不播滑动动画。
+     */
+    private setEditorPane(detail: boolean, animate = true): void {
+        const track = this.querySelector<HTMLElement>('.tm-slide-track');
+        if (!track) return;
+        if (track.classList.contains('is-detail') === detail) {
+            this.syncEditorHeight();
+            return;
+        }
+        if (animate) {
+            track.classList.toggle('is-detail', detail);
+        } else {
+            track.style.transition = 'none';
+            track.classList.toggle('is-detail', detail);
+            // 强制一次布局，让取消过渡只作用于本次定位，之后仍可正常滑动
+            void track.offsetWidth;
+            track.style.transition = '';
+        }
+        this.syncEditorHeight();
+        // 滑回选择界面后清掉子界面残留内容，避免隐藏面板里留着上一屏的表单
+        if (!detail && animate) {
+            clearTimeout(this._slideClearTimer);
+            this._slideClearTimer = setTimeout(() => {
+                if (!track.classList.contains('is-detail')) {
+                    this.querySelector('#tm-detail-scroll')?.replaceChildren();
+                    this.querySelector('#tm-detail-footer')?.replaceChildren();
+                    this.syncEditorHeight();
+                }
+            }, SLIDE_DURATION_MS);
+        }
+    }
+
+    /**
+     * 把 viewport 高度锁定到当前面板的高度：选择界面与子界面高度不同，
+     * 若不显式设置像素高度，切换时弹窗高度会瞬间跳变。
+     * 只能改面板的 max-height 来量自然高度：先把 viewport 写成 auto 再写回像素值时，
+     * auto 与 px 之间不可插值，浏览器会跳过 height 过渡，弹窗高度就又瞬跳了。
+     * 这里全程保持 viewport 的 height 是像素值，量完立刻写回同一任务内，不会绘制中间态。
+     */
+    private syncEditorHeight(): void {
+        const viewport = this.querySelector<HTMLElement>('.tm-slide-viewport');
+        const track = this.querySelector<HTMLElement>('.tm-slide-track');
+        if (!viewport || !track) return;
+        const detail = track.classList.contains('is-detail');
+        const pane = this.querySelector<HTMLElement>(detail ? '.tm-slide-pane-detail' : '.tm-slide-pane-home');
+        if (!pane) return;
+        const clamped = pane.style.maxHeight;
+        pane.style.maxHeight = 'none';
+        const height = pane.offsetHeight;
+        pane.style.maxHeight = clamped;
+        viewport.style.height = height > 0 ? `${height}px` : '';
+    }
+
+    /** 面板高度会随内容变化（快捷创建里挂载 task-view、文本域拖高等），跟随同步 viewport。 */
+    private _observeEditorPanes(): void {
+        this._editorObserver?.disconnect();
+        const ResizeObserverImpl = (globalThis as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
+        if (!ResizeObserverImpl) return;
+        const observer = new ResizeObserverImpl(() => this.syncEditorHeight());
+        for (const pane of this.querySelectorAll<HTMLElement>('.tm-slide-pane')) observer.observe(pane);
+        this._editorObserver = observer;
     }
 
     private async _enterEditModeFromTemplate(tpl: TodoTemplate) {
@@ -1664,6 +2075,9 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         this._contentResizeCleanup?.();
         this._timeSchedulePicker?.destroy();
         this._modelPickerCleanup?.();
+        this._editorObserver?.disconnect();
+        this._editorObserver = undefined;
+        clearTimeout(this._slideClearTimer);
     }
 
     /** 与计划使用相同时区。未指定时区的旧 cron 仍按 UTC 调度、按本地时间显示。 */
@@ -1728,7 +2142,6 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         const workspaceOptions = this._getWorkspaceOptions(todo?.workspace, recentWorkspaces, defaultWorkspace);
 
         this.renderEditor(
-            t(isNew ? 'renderer.todo.edit.newTitle' : 'renderer.todo.edit.editTitle'),
             `
         <div class="tm-detail-body p-5 max-[501px]:p-[15px] tm-fields grid grid-cols-2 gap-x-3 gap-y-[15px]">
             ${isNew ? '' : `<p class="tm-note fs-md text-(--tm-text-muted) p-2.5 bg-(--tm-surface-muted) rounded-lg">${escapeHtml(t('center.onlyFuture'))}</p>`}
@@ -1799,7 +2212,9 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
                 <div style="font-size: var(--fs-sm);color:var(--text-tertiary,#888);margin-top:4px;">${escapeHtml(t('renderer.todo.edit.deliverHint'))}</div>
             </div>
         </div>`,
-            `<button class="${PRIMARY}" id="tm-edit-save">${escapeHtml(t(isNew ? 'renderer.todo.common.create' : 'renderer.todo.common.save'))}</button>`
+            `<button class="${PRIMARY}" id="tm-edit-save">${escapeHtml(t(isNew ? 'renderer.todo.common.create' : 'renderer.todo.common.save'))}</button>`,
+            // 创建流程的标题由入口派生（_creationSourceText），只有编辑已有任务才用编辑页标题
+            isNew ? undefined : t('renderer.todo.edit.editTitle')
         );
 
         bindDropdownSelects(this);

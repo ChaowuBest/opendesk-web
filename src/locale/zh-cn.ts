@@ -2741,6 +2741,7 @@ export const zhCn: Record<string, string> = {
     'renderer.sidebar.groupRunningAndUnreadCount': '(${running} 运行中 · ${unread} 未读)',
     'renderer.sidebar.gotoUnreadTask': '跳转到未读任务',
     'renderer.sidebar.markGroupRead': '全部标为已读',
+    'renderer.sidebar.markRead': '标为已读',
     'renderer.sidebar.collapseGroup': '收起分类',
     'renderer.sidebar.collapseAllGroups': '收起所有分类',
     'renderer.sidebar.pinned': '置顶',

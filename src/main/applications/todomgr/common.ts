@@ -17,12 +17,18 @@ import type { Run } from './automation-runs.js';
 
 // 早期版本只记录了会话来源，没有可验证的计划 ID。
 export const LEGACY_AUTOMATION_ID = 'legacy-automations';
+export const MEMORY_REVIEW_AUTOMATION_ID = 'memory-review';
+
+// 系统内置自动化由应用自身调度，属于后台维护，不产生也不累积未读提醒。
+export const isBuiltInAutomation = (automationId: string) => automationId === MEMORY_REVIEW_AUTOMATION_ID;
 
 export function isScheduledTodo(todo: Pick<GlobalTodo, 'trigger'>): boolean {
     return todo.trigger?.type === 'cron' || todo.trigger?.type === 'scheduled' || todo.trigger?.type === 'event';
 }
 
 export const isActiveRun = (run: Run) => run.status === 'reserved' || run.status === 'running';
+/** 追问沿用首轮的终态记录，运行中由读取历史时投射，界面统一按这一判据识别活跃。 */
+export const isRunBusy = (run: Run & { followUpRunning?: boolean }) => isActiveRun(run) || !!run.followUpRunning;
 export const runActivity = (run: Run) => run.finishedAt ?? run.triggeredAt;
 export const compareRuns = (a: Run, b: Run) => runActivity(a) - runActivity(b) || a.id.localeCompare(b.id);
 

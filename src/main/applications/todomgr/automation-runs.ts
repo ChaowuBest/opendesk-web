@@ -15,7 +15,7 @@ import lockfile from 'proper-lockfile';
 import { z } from 'zod';
 import { FileLock } from '../../utils/file-lock.js';
 import { atomicWriteFile } from '../../utils/temp.js';
-import { isActiveRun } from './common.js';
+import { isActiveRun, isBuiltInAutomation } from './common.js';
 
 const terminalStatus = z.enum(['succeeded', 'failed', 'interrupted', 'stopped']);
 const timestamp = z.number().min(-8.64e15).max(8.64e15);
@@ -168,8 +168,17 @@ export class AutomationRuns {
     async finish(id: string, { status, finishedAt, summary }: Outcome) {
         return this.write(({ runs }) => {
             const run = runs.find((item) => item.id === id);
-            if (run && isActiveRun(run))
-                return Object.assign(run, { status, finishedAt, summary, unread: true, owner: undefined });
+            if (run && isActiveRun(run)) {
+                run.status = status;
+                run.finishedAt = finishedAt;
+                run.summary = summary;
+                // 系统内置自动化不产生未读提醒；写入时直接去掉该字段（与崩溃恢复同一口径）。
+                if (isBuiltInAutomation(run.automationId)) delete run.unread;
+                else run.unread = true;
+                delete run.owner;
+                // write 用回调返回值判断是否落盘，必须返回真值
+                return run;
+            }
         });
     }
 
@@ -179,8 +188,13 @@ export class AutomationRuns {
             if (!isAvailable()) return;
             const existing = runs.find((run) => run.taskId === record.taskId);
             if (!existing) runs.push(record);
-            // 迁移不设置未读。完成回调可以补齐它，但不能撤销用户已写入的 false。
-            else if (existing.id === record.id && existing.unread === undefined && record.unread) {
+            // 迁移和系统内置自动化都不设置未读。完成回调可以补齐它，但不能撤销用户已写入的 false。
+            else if (
+                existing.id === record.id &&
+                existing.unread === undefined &&
+                record.unread &&
+                !isBuiltInAutomation(record.automationId)
+            ) {
                 existing.unread = true;
                 existing.summary ??= record.summary;
             } else if (existing.id === record.id && !existing.summary && record.summary)

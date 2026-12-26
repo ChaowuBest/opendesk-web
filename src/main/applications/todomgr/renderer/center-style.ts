@@ -10,7 +10,9 @@
  */
 
 export const CENTER_CSS = `
-@scope (.tm-center, .tm-editor:has(.tm-choices, .tm-templates)) {
+/* 创建流程的变量作用域跟着「当前面板」走：选择界面（home 面板）与模板列表各自
+   成域，这样滑轨里并存的两块内容不会把 --paper/--accent 之类的变量泄漏给表单。 */
+@scope (.tm-center, .tm-slide-pane-home, .tm-detail-scroll:has(.tm-templates)) {
     :scope {
         --paper: light-dark(#fff, #252526);
         --ink: light-dark(#1c1917, #efedea);
@@ -44,10 +46,7 @@ export const CENTER_CSS = `
         color-scheme: dark;
     }
 }
-.tm-editor:has(.tm-choices) .tm-detail-header {
-    background: color-mix(in srgb, var(--accent-tint) 47%, var(--paper));
-}
-.tm-editor:has(.tm-templates) .tm-detail-scroll {
+.tm-detail-scroll:has(.tm-templates) {
     display: flex;
     flex-direction: column;
     height: 494px;
@@ -98,16 +97,23 @@ export const CENTER_CSS = `
             font-size: var(--fs-md);
             font-weight: 400;
             gap: 5px;
-            padding: 4px 8px;
-            min-height: 31px;
+            padding: 2px 8px;
+            min-height: 28px;
         }
-        .filters input[type='date'],
-        .taskselector select {
+        .filters input[type='date'] {
             padding: 5px 10px;
             background: var(--paper);
             border: 1px solid var(--rule);
             border-radius: 7px;
             line-height: 1.5;
+        }
+        /* 筛选下拉：宽度按触发器内容自适应（od-dropdown 默认 width:100% 会把筛选栏占满），
+           白底与日期输入一致；上限沿用原 .pick 的 230px。 */
+        .filters .od-dropdown {
+            width: fit-content;
+            max-width: min(100%, 230px);
+            min-width: 0;
+            --od-dropdown-control-bg: var(--paper);
         }
     }
     button:disabled {
@@ -164,7 +170,8 @@ export const CENTER_CSS = `
         justify-items: center;
         gap: 12px;
     }
-    .mainpane:has(.detailpane)::after {
+    /* 底部渐变蒙版只用于执行历史列表，避免在阅读执行记录时盖住对话输入框 */
+    .mainpane:has(.history-scroll)::after {
         content: '';
         position: absolute;
         inset: auto 0 0;
@@ -182,55 +189,137 @@ export const CENTER_CSS = `
         background: transparent;
         color: var(--accent);
     }
-    .planbar > h2,
-    .planbar > label {
-        color: var(--od-text-muted);
-        font-size: var(--fs-md);
-        font-weight: 500;
+    .centerbar {
+        margin: 0;
     }
-    .planbar > h2 {
-        line-height: 1.5;
-        -webkit-text-stroke-width: 0.2px;
+    /* 任务列表条目内部留白与相邻浮层间距：避免选中/hover 色块上下贴边 */
+    .taskentry + .taskentry {
+        margin-top: 2px;
     }
-    .planbar > label {
-        min-width: 34px;
+    /* 命名容器与 Tailwind 的 @container 类并存（未命名查询仍就近命中本容器），
+       供详情头按与 .centercontent 相同的 .tm-center 断点切换顶部拖拽避让。
+       @scope 内普通选择器不匹配作用域根，需用 :scope 指向 .tm-center 自身；
+       container-type 必须显式声明：只写 container-name 时该元素不是容器，命名查询会静默失效。 */
+    :scope {
+        container-type: inline-size;
+        container-name: tm-center;
     }
-    .planbar > label:is(:hover, :focus-within) {
+    /* 主窗口顶部有 32px（--od-titlebar-height）拖拽层及右上角窗口控制按钮覆盖在 iframe 上方，
+       两端栏头统一让出拖拽区并保持等高，背景各自延伸到窗口顶部不断层，底线在同一条水平线上。
+       底线在栏头底边，往下压 5px 靠 padding-bottom 与 min-height 同步 +5px 实现：
+       内容区（min-height - padding-top - padding-bottom）仍是 36px，标题文本与按钮位置不变，
+       避让拖拽区的 padding-top 也不动。 */
+    .listbar,
+    .detailhead {
+        min-height: calc(var(--od-titlebar-height, 32px) + 41px);
+        padding-top: var(--od-titlebar-height, 32px);
+        padding-bottom: 5px;
+    }
+    /* 宽屏排序入口收进栏头图标按钮，独立 planbar 仅在窄屏承载「切换任务」下拉 */
+    .planbar {
+        display: none;
+        min-height: 40px;
+    }
+    @container (max-width: 691px) {
+        .planbar:not([data-empty]) {
+            display: flex;
+        }
+    }
+    /* 窄屏上下堆叠时详情头才离开窗口顶部；这里必须查 .tm-center 而不是更窄的 .mainpane */
+    @container tm-center (max-width: 691px) {
+        .detailhead {
+            min-height: 44px;
+            padding-top: 7px;
+            padding-bottom: 7px;
+        }
+    }
+    .plan-sort-slot {
+        flex: none;
+    }
+    /* 筛选/排序下拉复用设置界面同款 dropdown-select：触发器呈 28×28 图标按钮，弹层保持组件原生外观。
+       规则放在同一 @scope 内，避免 scope 内 button:hover 规则按接近度压过弹层选项样式。 */
+    .plan-sort-select .od-dropdown {
+        --od-dropdown-control-height: 28px;
+        --od-dropdown-active: var(--hover);
+        --od-dropdown-accent: var(--accent);
+        --od-dropdown-surface: var(--paper);
+        --od-dropdown-text: var(--text);
+        --od-dropdown-border: var(--edge);
+        width: 28px;
+        color: var(--quiet);
+    }
+    .plan-sort-select .od-dropdown-control {
+        width: 28px;
+        min-width: 28px;
+        height: 28px;
+        min-height: 28px;
+        padding: 0;
+        justify-content: center;
+        gap: 0;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--quiet);
+    }
+    .plan-sort-select .od-dropdown-value,
+    .plan-sort-select .od-dropdown-chevron,
+    .plan-sort-select .od-dropdown-panel .od-dropdown-leading {
+        display: none;
+    }
+    .plan-sort-select .od-dropdown-leading {
+        display: grid;
+        place-items: center;
+        font-size: 15px;
+        color: inherit;
+    }
+    .plan-sort-select button.od-dropdown-control:hover:enabled,
+    .plan-sort-select .od-dropdown-control[aria-expanded='true'] {
+        background: var(--hover);
         color: var(--text);
     }
-    .planbar > label .ico {
-        font-size: var(--fs-xl);
+    .plan-sort-select button.od-dropdown-control:active:enabled {
+        background: light-dark(#e9e6e3, #3e3c3b);
+        color: var(--text);
     }
-    .planbar > label:has(:focus-visible) .ico {
-        stroke-width: 2.5;
+    .plan-sort-select button.od-dropdown-option:hover:enabled,
+    .plan-sort-select .od-dropdown-option[data-active],
+    .plan-sort-select .od-dropdown-option[aria-selected='true'] {
+        background: var(--hover);
+    }
+    .plan-sort-select button.od-dropdown-option:active:enabled {
+        background: light-dark(#e9e6e3, #3e3c3b);
     }
     #tm-create-btn {
-        min-width: 80px;
-        padding-inline: 14px;
-        line-height: normal;
+        min-height: 28px;
+        height: 28px;
+        padding: 0 9px;
+        border: 1px solid var(--edge);
+        border-radius: 7px;
+        background: var(--paper);
+        color: var(--ink);
+        font-size: var(--fs-md);
+        font-weight: 500;
+        line-height: 1;
+        gap: 5px;
+        white-space: nowrap;
     }
-    #tm-create-btn .fa-plus {
-        width: 10px;
-        translate: 0 -0.06em;
+    #tm-create-btn .ico {
+        font-size: 11px;
+        color: var(--accent);
     }
-    @container (691px <= width < 911px) {
-        .planbar {
-            padding-inline-end: 6px;
-        }
-        #tm-create-btn {
-            min-width: 68px;
-            padding-inline: 10px;
-        }
+    #tm-create-btn:hover:enabled {
+        background: var(--hover);
+        border-color: var(--edge);
+        color: var(--ink);
     }
-    @media (pointer: coarse) {
-        .planbar > label {
-            min-width: 44px;
-        }
-        .planbar > label,
-        #tm-create-btn {
-            min-height: 44px;
-        }
+    #tm-create-btn:active:enabled {
+        background: var(--rule);
+        color: var(--ink);
     }
+    /* 触控兜底不再作用于栏头：本机带触摸屏时 Chromium 命中 (pointer: coarse)，
+       44px 的 min-height/min-width 会把排序触发器撑成 44×44，hover 灰底显形后
+       比同排 28px 的控件大一圈（新建按钮踩过同一个坑）。排序触发器恢复
+       .plan-sort-select .od-dropdown-control 的 28×28，与栏头其它控件等大。 */
     .tasklist [data-group] {
         color: var(--ink);
     }
@@ -300,7 +389,7 @@ export const CENTER_CSS = `
     }
     .plan-leave .taskentry strong,
     .taskentry[aria-current] strong {
-        color: var(--accent);
+        color: var(--text);
         font-weight: 600;
     }
     .detailhead small {
@@ -315,10 +404,19 @@ export const CENTER_CSS = `
         border: 1px solid color-mix(in srgb, var(--accent-border) 62%, var(--rule));
         background: color-mix(in srgb, var(--accent-tint) 32%, var(--paper));
     }
+    .centerbar,
     .detailhead h2 {
-        font-size: calc(var(--fs-base) * 18 / 13);
+        font-size: var(--fs-xl);
         color: var(--text);
         letter-spacing: -0.2px;
+    }
+    .sectionbar h2,
+    .history-head h2 {
+        font-size: var(--fs-base);
+        font-weight: 600;
+    }
+    .attrs .value {
+        font-size: var(--fs-md);
     }
     .instructions .field {
         flex-direction: column;
@@ -410,9 +508,6 @@ export const CENTER_CSS = `
         }
     }
 
-    #page:has(.detailhead) {
-        scroll-padding-top: calc(var(--title-height, 0px) + 8px);
-    }
     .detailpane :is(.record, .notice) {
         scroll-margin-top: var(--tools-height, 0px);
     }
@@ -435,34 +530,46 @@ export const CENTER_CSS = `
     .histactions .subtle:hover:enabled {
         color: var(--text);
     }
-    #tm-create-btn,
+    /* 立即执行/停止与「新建」按钮同一套描边白底样式（#tm-create-btn）：
+       原先强调色浅底 + 强调色字在栏头里过于显眼。 */
     .histactions .run-action {
-        background: var(--accent-tint);
+        height: 28px;
+        min-height: 28px;
+        padding: 0 9px;
+        border: 1px solid var(--edge);
+        border-radius: 7px;
+        background: var(--paper);
+        color: var(--ink);
+        font-size: var(--fs-md);
+        font-weight: 500;
+        line-height: 1;
+        gap: 5px;
+        margin-left: 6px;
+    }
+    .histactions .run-action .ico {
+        font-size: 11px;
         color: var(--accent);
     }
-    .histactions .run-action {
-        font-weight: 500;
-        margin-left: 6px;
-        border-radius: 8px;
-    }
-    #tm-create-btn:hover:enabled,
     .histactions .run-action:hover:enabled {
-        background: color-mix(in srgb, var(--accent-tint) 45%, var(--accent-border));
+        background: var(--hover);
+        border-color: var(--edge);
+        color: var(--ink);
     }
-    #tm-create-btn:active:enabled,
     .histactions .run-action:active:enabled {
-        background: var(--accent-border);
+        background: var(--rule);
+        color: var(--ink);
     }
     .histactions .run-action.danger {
-        background: var(--rose);
-        border-color: var(--accent-border);
+        background: var(--paper);
+        border-color: var(--edge);
+        color: var(--ink);
     }
     @container (max-width: 650px) {
         .task-actions > button,
         .sectionbar .detail-action,
         .histactions button {
             padding-inline: 5px;
-            min-height: 30px;
+            min-height: 26px;
         }
         .detailpane .detail-action,
         .histactions .run-action {
@@ -473,9 +580,6 @@ export const CENTER_CSS = `
         }
     }
     @container (max-width: 440px) {
-        .detailhead h2 {
-            font-size: var(--fs-xl);
-        }
         .detailpane .histactions button:not(.run-action) .ico {
             display: none;
         }
@@ -496,9 +600,12 @@ export const CENTER_CSS = `
     .stack {
         --indent: 7px;
         --space: 10px;
-        --stamp: 91px;
+        /* 时间列宽度按当前 locale 实测（execution-list.ts 的 measureRunStampWidth 写入，
+           含 3px 余量）；91px 仅作量不出来时的兜底。 */
+        --stamp: var(--tm-run-stamp-width, 91px);
         --action-size: 28px;
-        --row-height: 40px;
+        /* 行高 = run-line 21 + 上下 padding 6×2，marker-y 随之居中 */
+        --row-height: 33px;
         --run-line: 21px;
         --summary-gap: calc((var(--action-size) - var(--run-line)) / 2 + 1px);
         --marker-y: calc(var(--row-height) / 2);
@@ -526,6 +633,9 @@ export const CENTER_CSS = `
         align-items: start;
         column-gap: var(--space);
         border: 0;
+        /* 与侧边栏任务历史的条目同一档（.sb-task-name 取 --fs-md）：
+           这里曾继承 .tm-root 的 --fs-base，执行历史条目比左侧任务列表大一档。 */
+        font-size: var(--fs-md);
         font-weight: 400;
         line-height: var(--run-line);
         color: var(--soft);
@@ -558,22 +668,9 @@ export const CENTER_CSS = `
             0 4px 16px #0001,
             0 1px 4px #0001;
     }
-    @media (hover: none), (pointer: coarse) {
-        .stack {
-            --row-height: 46px;
-            --action-size: 36px;
-        }
-        .record .record-actions {
-            opacity: 1;
-            pointer-events: auto;
-        }
-    }
     @container (max-width: 620px) {
         .stack {
             --space: 7px;
-        }
-        .recordbtn {
-            font-size: calc(var(--fs-base) * 12.5 / 13);
         }
     }
     @container (max-width: 500px) {
@@ -589,8 +686,22 @@ export const CENTER_CSS = `
     .return .ico {
         font-size: calc(var(--fs-base) * 18 / 13);
     }
+    /* 「上一次/下一次」按钮 hover 观感对齐侧边栏应用入口：#e9e9e9 蒙版、6px 圆角。
+       up/down 图标在 24×24 viewBox 内左右各留 6/24 空白，不抵消会让蒙版左侧留空
+       明显宽于右侧；负外边距同时收紧图标与文字间距。 */
+    .turn-options button {
+        border-radius: 6px;
+    }
     .turn-options button:hover:enabled {
         color: var(--accent);
+        background: light-dark(#e9e9e9, #393a3c);
+    }
+    /* hover 加深一档保留按压反馈（全局 active 与新 hover 同色会让按压无感） */
+    .turn-options button:active:enabled {
+        background: light-dark(#dcdcdc, #3e3f41);
+    }
+    .turn-options .ico {
+        margin-inline: -0.25em -0.1em;
     }
 }
 .tm-fields > * {
@@ -640,7 +751,7 @@ export const CENTER_CSS = `
     }
 }
 @media (max-height: 900px) {
-    .tm-editor .tm-detail-header {
+    .tm-editor .tm-editor-header {
         padding-block: 13px;
     }
     .tm-editor #tm-detail-footer {
@@ -736,8 +847,45 @@ export const CENTER_CSS = `
     background: transparent;
     color: var(--soft);
 }
+/* 输入区底边留白由外层 .reader 的 pb-4 统一承担，内层只保留顶部呼吸位 */
 .automation-conversation [data-agent-input-height-reference] > :has(> agent-input) {
-    padding-block: 9px 0;
+    padding-block: 6px 0;
+}
+/* 自动化嵌入对话的紧凑输入框：视觉提示由覆盖层承担，原生透明 placeholder 不撑大 scrollHeight；
+   仅压缩 visibility:hidden 的空态队列占位消除虚高，运行中可见的排队提示保持原高（见 agentinput.js updateInputState）。 */
+.automation-conversation agent-input[compact] {
+    font-size: var(--fs-base);
+    line-height: 1.5;
+}
+.automation-conversation agent-input[compact] #agent-input-queue-hint[style*='visibility: hidden'] {
+    height: 0 !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    overflow: hidden !important;
+}
+.automation-conversation agent-input[compact] #agent-input-textarea {
+    min-height: 30px;
+    padding-block: 5px;
+}
+/* textarea 默认 rows=2，height:auto 时 scrollHeight 至少两行；仅在空输入态锁定单行紧凑高度，输入文字后恢复自适应 */
+.automation-conversation agent-input[compact] #agent-input-textarea:placeholder-shown {
+    height: 32px !important;
+}
+.automation-conversation agent-input[compact] #agent-input-textarea::placeholder {
+    font-size: 0;
+    line-height: 0;
+}
+.automation-conversation agent-input[compact] .agent-input-placeholder {
+    top: 5px;
+}
+.automation-conversation agent-input[compact] div:has(> #agent-input-file-tags) {
+    padding-top: 6px;
+    padding-bottom: 0;
+}
+.automation-conversation agent-input[compact] .agent-input-toolbar {
+    padding: 0 10px 6px;
 }
 agent-input[compact] {
     display: block;
@@ -765,14 +913,30 @@ agent-input[compact] :is(.agent-input-queue-hint-text, .agent-input-placeholder)
     margin-inline-end: 4px;
     vertical-align: middle;
 }
-@media (pointer: coarse) {
-    agent-input[compact] .agent-send-group button,
-    .tm-center .reader .turn-options button {
-        min-width: 44px;
-        min-height: 44px;
-    }
-    agent-input[compact] #agent-input-textarea {
-        font-size: 16px !important;
+/* 追问输入框与阅读页追问选项不再做 (pointer: coarse) 放大：本机带触摸屏时 Chromium 命中该
+   媒体查询，agent-send-group 的 28px 发送/停止按钮会被 min-height:44px 撑成大块，
+   输入框字号也被 !important 抬到 16px（桌面 Electron 上无 iOS 聚焦缩放问题）。
+   栏头控件踩过同一个坑，这里与它们统一走默认尺寸。 */
+/* 执行历史列表 ↔ 单条执行详情切换过渡：仅在 openRun / leaveRun 触发，方向相反。
+   backwards 填充让动画结束后不残留 transform 包含块，避免影响对话内 fixed 弹层定位。 */
+.tm-center .reader.tm-enter-reader {
+    animation: tm-reader-enter 220ms cubic-bezier(0.22, 0.8, 0.26, 1) backwards;
+}
+.tm-center .history.tm-back-history {
+    animation: tm-history-back 200ms cubic-bezier(0.22, 0.8, 0.26, 1) backwards;
+}
+@keyframes tm-reader-enter {
+    from { opacity: 0; transform: translateX(16px); }
+    to { opacity: 1; transform: translateX(0); }
+}
+@keyframes tm-history-back {
+    from { opacity: 0; transform: translateX(-14px); }
+    to { opacity: 1; transform: translateX(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .tm-center .reader.tm-enter-reader,
+    .tm-center .history.tm-back-history {
+        animation: none;
     }
 }
 `;

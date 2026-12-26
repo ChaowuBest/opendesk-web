@@ -11,6 +11,8 @@
 
 const paths: Record<string, string> = {
     back: '<path d="M20 12H4m7-7-7 7 7 7"/>',
+    // 自动化任务应用图标：与侧边栏自动化任务入口（renderer/components/sidebar.js）同一份 SVG。
+    automation: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 1.8"/>',
     sparkle:
         '<g fill="currentColor" stroke="none">        <path d="M10 2c.8 5.1 2.5 7.5 7 9-4.5 1.6-6.2 4-7 9-.9-5-2.6-7.4-7-9 4.4-1.5 6.1-3.9 7-9Z"/><path opacity=".65" d="M18.5 2q.6 3 3.5 4-2.9 1-3.5 4-.6-3-3.5-4 2.9-1 3.5-4ZM5 15q.5 2.6 3 3.5Q5.5 19.4 5 22q-.5-2.6-3-3.5Q4.5 17.6 5 15Z"/></g>',
     sort: '<path d="M4 5h11M4 11h7M4 17h3M17 9v11m-4-4 4 4 4-4"/>',
@@ -34,7 +36,8 @@ const paths: Record<string, string> = {
     trash: '<path d="M4.5 7h15m-10-2V3.8h5V5M6.5 7l.9 11.4a2 2 0 0 0 2 1.8h5.2a2 2 0 0 0 2-1.8L17.5 7m-7.3 3.5v6m3.6-6v6"/>',
     folder: '<path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
     right: '<path d="m9 6 6 6-6 6"/>',
-    stop: '<rect x="6" y="6" width="12" height="12"/>'
+    stop: '<rect x="6" y="6" width="12" height="12"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>'
 };
 
 export function icon(name: string) {

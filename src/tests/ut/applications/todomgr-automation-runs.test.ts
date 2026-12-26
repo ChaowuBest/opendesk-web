@@ -291,17 +291,43 @@ test.each([
     const plan = await app.prepareScheduledRunDeletion('memory-review');
     expect(plan.favorites).toBe(1);
     expect((await readRuns()).some((r) => r.taskId === 'a')).toBe(false);
-    // 另一窗口可能在完成回调前迁移了 b，回调只补一次未读，不覆盖手动标读。
-    await app.recordMemoryReviewRun(b);
-    const unread = await app.getUnreadRuns();
-    expect(unread).toHaveLength(1);
-    await app.setScheduledRead(unread, true);
+    // 系统内置任务不产生未读，完成回调只登记摘要。
     await app.recordMemoryReviewRun(b);
     expect(await app.getUnreadRuns()).toEqual([]);
+    expect(await readRuns()).toContainEqual(expect.objectContaining({ taskId: 'b' }));
     a.chat_context.appendMessage(new AssistantMessage().appendText(text));
     await app.recordMemoryReviewRun(a);
-    expect(await readRuns()).toContainEqual(expect.objectContaining({ taskId: 'a', summary, unread: true }));
+    expect(await readRuns()).toContainEqual(expect.objectContaining({ taskId: 'a', summary }));
+    expect((await readRuns()).filter((run) => run.unread)).toEqual([]);
     expect((await app.deleteScheduledRuns(plan.targets)).taskIds).toEqual(['a', 'old']);
+});
+
+test('系统内置任务不触发也不累积未读提醒', async () => {
+    const review = task('review', true);
+    review.memoryMaintenance = true;
+    // 历史版本写入的未读标记读取时一并忽略，侧边栏徽标与中心计数都不再显示。
+    await seed({ id: 'memory-review:review', automationId: 'memory-review', taskId: 'review', unread: true });
+    expect(await app.getUnreadRuns()).toEqual([]);
+    const center = await app.getScheduledOutcomes();
+    expect(center.runs.find((r) => r.taskId === 'review')?.unread).toBe(false);
+    // 崩溃恢复同样不产生未读。
+    await seed({
+        id: 'memory-review:review',
+        automationId: 'memory-review',
+        taskId: 'review',
+        status: 'running',
+        triggeredAt: 0
+    });
+    await app.getScheduledOutcomes();
+    const recovered = (await readRuns()).find((r) => r.taskId === 'review')!;
+    expect(recovered.status).not.toBe('running');
+    expect(recovered.unread).toBeUndefined();
+    expect(await app.getUnreadRuns()).toEqual([]);
+    // 普通自动化的终态登记仍照常产生未读。
+    const reserved = (await store.reserve(occurrence('key')))!;
+    await store.start(reserved.id, 'daily-task');
+    await store.finish(reserved.id, { status: 'succeeded', finishedAt: 2 });
+    expect((await readRuns()).find((r) => r.id === reserved.id)?.unread).toBe(true);
 });
 
 test('清空普通历史保留自动化及其子任务', async () => {
@@ -499,3 +525,85 @@ test('迁移后单删仍在写锁内重新检查，保留其他旧执行', async
     expect((await app.getScheduledDefinitions()).runs).toMatchObject([b]);
     expect(await readRuns()).toEqual([b]);
 });
+
+test('追问运行期间这一期在历史里显示为运行中，结束与广播都要回到终态', async () => {
+    const chat = task('a');
+    jest.spyOn(manager, 'dispatchPromptToAgent').mockImplementation(async (_agent, _mode, _prompt, options) => {
+        await options?.beforePublish?.(chat);
+        return chat;
+    });
+    jest.spyOn(chat, 'getTurnGeneration').mockReturnValue(1);
+    await app.triggerTodoTask('daily', '摘要', '执行', {}, null, { type: 'path', path: directory });
+    const finish = jest.spyOn(AutomationRuns.prototype, 'finish');
+    chat.extensions.onTurnSettled();
+    await finish.mock.results[0].value;
+    const [first] = await readRuns();
+    expect(first.status).toBe('succeeded');
+
+    const events = jest.mocked(app.sendEventToSubscribers).mock.calls.length;
+    await submitQuestion(chat, first.id);
+    expect(chat.task_status).toBe('running');
+    // 追问沿用首轮的终态记录，运行中只能由读取历史投射，文件本身不变。
+    expect((await readRuns())[0]).toEqual(first);
+    expect(jest.mocked(app.sendEventToSubscribers).mock.calls.length).toBeGreaterThan(events);
+    expect((await app.getScheduledOutcomes()).runs.find((run) => run.id === first.id)).toMatchObject({
+        followUp: true,
+        followUpRunning: true
+    });
+
+    // 生产轮次结束先翻转 task_status（tasks.ts:4728）再触发轮次通知（tasks.ts:4755）。
+    // 订阅方在收到广播那一刻拉取历史，拿到的就必须已撤回 followUpRunning，而不是事后手动改状态再拉。
+    const published: Array<ReturnType<typeof app.getScheduledOutcomes>> = [];
+    jest.mocked(app.sendEventToSubscribers).mockImplementation((name) => {
+        if (name === 'scheduledRunsUpdated') published.push(app.getScheduledOutcomes());
+    });
+    chat.task_status = 'stopped';
+    chat.extensions.onTurnSettled();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(published.length).toBeGreaterThan(0);
+    const snapshots = await Promise.all(published);
+    expect(snapshots.at(-1)!.runs.find((run) => run.id === first.id)).not.toHaveProperty('followUpRunning');
+});
+
+test.each(['settle', 'stop'] as const)(
+    '未挂 trackRun 的任务（重启恢复等）追问在 %s 结束后广播撤回运行中标记，且不留订阅',
+    async (mode) => {
+        const chat = task('restored-follow-up');
+        const reserved = (await store.reserve(occurrence('restored-follow-up-key')))!;
+        await store.start(reserved.id, chat.task_id);
+        await store.finish(reserved.id, { status: 'succeeded', finishedAt: 2 });
+        expect(chat.extensions.get('automation_run')).toBeUndefined();
+
+        const published: Array<ReturnType<typeof app.getScheduledOutcomes>> = [];
+        jest.mocked(app.sendEventToSubscribers).mockImplementation((name) => {
+            if (name === 'scheduledRunsUpdated') published.push(app.getScheduledOutcomes());
+        });
+
+        const subscribersBeforeSubmit = chat.subscribers.length;
+        await submitQuestion(chat, reserved.id);
+        expect(chat.task_status).toBe('running');
+        expect((await app.getScheduledOutcomes()).runs.find((run) => run.id === reserved.id)).toMatchObject({
+            followUp: true,
+            followUpRunning: true
+        });
+
+        const beforeFinishEvents = published.length;
+        if (mode === 'settle') {
+            // processTaskTurn 被 mock 成空实现，补上真实模型回答 part，否则空 content 不发快照（tasks.ts:3745）
+            (chat.chat_context.lastMessage() as AssistantMessage).appendText('follow-up answer');
+            chat.task_status = 'stopped';
+            await (chat as any).sendSubscriptionFeedback();
+        } else {
+            chat.stop('user');
+        }
+        await new Promise((resolve) => setImmediate(resolve));
+        await manager.flushAllPendingSaves();
+
+        const snapshots = await Promise.all(published.slice(beforeFinishEvents));
+        expect(snapshots.length).toBeGreaterThan(0);
+        expect(snapshots.at(-1)!.runs.find((run) => run.id === reserved.id)).not.toHaveProperty('followUpRunning');
+        // 追问不修改首轮落盘的终态记录
+        expect((await readRuns()).find((run) => run.id === reserved.id)!.status).toBe('succeeded');
+        expect(chat.subscribers.length).toBe(subscribersBeforeSubmit);
+    }
+);

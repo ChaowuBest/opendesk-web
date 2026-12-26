@@ -1,5 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { parseHTML } from 'linkedom';
+import { enUs as rendererEnUs } from '../../../locale/en-us.js';
+import { zhCn as rendererZhCn } from '../../../locale/zh-cn.js';
 
 /**
  * 插件通过 ctx.features.disableFeature 禁用 memory / filesystem 特性后，
@@ -133,6 +135,13 @@ describe('侧边栏底部工具栏特性门控', () => {
         await (sidebar as any).subscribeToAutomation();
         const mark = sidebar.querySelector<HTMLButtonElement>('.sb-automation-read')!;
         expect(mark.hidden).toBe(false);
+        // 胶囊文字与提示统一用动作式文案，且必须解析成真实词条而非裸 key 或空串
+        const labelText = mark.querySelector('.sb-automation-read-label')!.textContent;
+        expect([rendererEnUs['renderer.sidebar.markRead'], rendererZhCn['renderer.sidebar.markRead']]).toContain(
+            labelText
+        );
+        expect(mark.title).toBe(labelText);
+        expect(mark.getAttribute('aria-label')).toBe(labelText);
         expect(sidebar.querySelector('.sb-collapsed-top .sb-automation-read')).toBeNull();
         expect(sidebar.querySelector('#sb-collapsed-automation .sb-automation-count')!.textContent).toBe('2');
         mark.click();
