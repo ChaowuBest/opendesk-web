@@ -133,8 +133,10 @@ describe('分割线触摸拖动：其它面板接线', () => {
         const source = read('src/main/applications/todomgr/renderer/entry.ts');
         expect(source).toContain('taskselector');
         expect(source).not.toContain('resizer.addEventListener');
+        expect(source).toContain('planbar.innerHTML = markup.picker');
+        expect(source).toContain('@max-[691px]:flex-col');
         expect(read('src/main/applications/todomgr/renderer/center-style.ts')).toMatch(
-            /@container\s*\(max-width: 690px\)[\s\S]*?\.taskselector/
+            /@container\s*\(max-width: 691px\)\s*\{\s*\.planbar:not\(\[data-empty\]\)\s*\{[^}]*display:\s*flex/
         );
     });
 
