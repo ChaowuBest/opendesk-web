@@ -32,7 +32,7 @@ describe('visual todo recurrence worker scheduling', () => {
     });
 
     test('minute wakes only persist and dispatch on the selected local execution time, with model routing intact', async () => {
-        const callApp = jest.spyOn(worker as any, 'callApp').mockImplementation(() => {});
+        const callApp = jest.spyOn(worker as any, 'callAppWithResponse').mockImplementation(async () => {});
         const todo = await worker.addGlobalTodo(
             'Daily',
             'Run',
@@ -61,14 +61,15 @@ describe('visual todo recurrence worker scheduling', () => {
             undefined,
             undefined,
             'test-model',
-            'high'
+            'high',
+            { triggerId: `auto:${Date.parse('2026-10-22T01:00:00Z')}`, triggeredAt: Date.now() }
         );
         expect(todo.last_triggered_at).toBe('2026-10-22T01:00:12.000Z');
     });
 
     test('a wake in the startup execution minute still dispatches once', async () => {
         jest.setSystemTime(new Date('2026-10-22T01:00:12Z'));
-        const callApp = jest.spyOn(worker as any, 'callApp').mockImplementation(() => {});
+        const callApp = jest.spyOn(worker as any, 'callAppWithResponse').mockImplementation(async () => {});
         const todo = await worker.addGlobalTodo('Current execution', 'Run', 'medium', undefined, trigger());
 
         await job(todo.id).trigger();
@@ -86,7 +87,7 @@ describe('visual todo recurrence worker scheduling', () => {
         const restored = await worker.getGlobalTodoById(todo.id);
         expect(restored?.trigger).toEqual(trigger());
         expect(job(todo.id).nextRun().toISOString()).toBe('2026-10-22T00:01:00.000Z');
-        const callApp = jest.spyOn(worker as any, 'callApp').mockImplementation(() => {});
+        const callApp = jest.spyOn(worker as any, 'callAppWithResponse').mockImplementation(async () => {});
         jest.setSystemTime(new Date('2026-10-22T01:00:00Z'));
         await job(todo.id).trigger();
         expect(callApp).toHaveBeenCalledTimes(1);
@@ -107,7 +108,7 @@ describe('visual todo recurrence worker scheduling', () => {
         expect((todo.trigger as CronTriggerConfig).timezone).toBe('Asia/Shanghai');
         const updated = await worker.updateGlobalTodo(todo.id, { trigger: withoutZone });
         expect((updated.trigger as CronTriggerConfig).timezone).toBe('Asia/Shanghai');
-        const callApp = jest.spyOn(worker as any, 'callApp').mockImplementation(() => {});
+        const callApp = jest.spyOn(worker as any, 'callAppWithResponse').mockImplementation(async () => {});
         jest.setSystemTime(new Date('2026-10-22T01:00:00Z'));
         await job(todo.id).trigger();
         expect(callApp).toHaveBeenCalledTimes(1);
@@ -121,7 +122,7 @@ describe('visual todo recurrence worker scheduling', () => {
         await worker.updateGlobalTodo(todo.id, { last_triggered_at: '2026-10-21T01:00:00Z' });
         const updated = await worker.updateGlobalTodo(todo.id, { trigger: trigger({ mode: 'daily', time: '10:00' }) });
         expect(updated.last_triggered_at).toBeUndefined();
-        const callApp = jest.spyOn(worker as any, 'callApp').mockImplementation(() => {});
+        const callApp = jest.spyOn(worker as any, 'callAppWithResponse').mockImplementation(async () => {});
         jest.setSystemTime(new Date('2026-10-22T01:00:00Z'));
         await job(todo.id).trigger();
         expect(callApp).not.toHaveBeenCalled();
@@ -158,7 +159,7 @@ describe('visual todo recurrence worker scheduling', () => {
     });
 
     test('calendar overlap runs once while elapsed-hour intervals can run twice', async () => {
-        const callApp = jest.spyOn(worker as any, 'callApp').mockImplementation(() => {});
+        const callApp = jest.spyOn(worker as any, 'callAppWithResponse').mockImplementation(async () => {});
         const daily = await worker.addGlobalTodo('Daily', 'Run', 'medium', undefined, {
             ...trigger({ mode: 'daily', time: '01:30' }),
             timezone: 'America/New_York'

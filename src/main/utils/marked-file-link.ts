@@ -12,6 +12,7 @@
 import path from 'path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { escapeHtml } from '../../common/utils/escape.js';
+import { FILE_PILL_ICON_SVG, getFilePillType } from '../../common/utils/file-pill.js';
 import { normalizeDriveRootPath, normalizeVirtualDrivePath } from '../../common/utils/path.js';
 import { fileUrlToFilePath } from '../../common/file-url.js';
 import type { MarkedExtension, Tokens } from 'marked';
@@ -94,74 +95,6 @@ function buildSkillPillHTML(bundleName: string, skillName: string, label: string
     return `<button type="button" class="od-skill-pill" data-skill-bundle="${escapeHtml(bundleName)}" data-skill-name="${escapeHtml(skillName)}">${SKILL_ICON_SVG}<span class="od-skill-pill-name">${escapeHtml(label)}</span></button>`;
 }
 
-const FILE_ICON_SVG =
-    '<svg class="od-file-pill-icon" width="13" height="13" viewBox="0 0 16 16" fill="none">' +
-    '<path d="M4 1.5h5.5L13 5v9a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5V2a.5.5 0 0 1 .5-.5z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>' +
-    '<path d="M9 1.5V5h4" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>' +
-    '</svg>';
-
-const TYPE_MAP: Record<string, string> = {
-    // 代码类
-    ts: 'code',
-    tsx: 'code',
-    js: 'code',
-    jsx: 'code',
-    mjs: 'code',
-    cjs: 'code',
-    css: 'code',
-    scss: 'code',
-    sass: 'code',
-    less: 'code',
-    go: 'code',
-    rs: 'code',
-    py: 'code',
-    rb: 'code',
-    java: 'code',
-    kt: 'code',
-    swift: 'code',
-    c: 'code',
-    h: 'code',
-    cpp: 'code',
-    hpp: 'code',
-    cs: 'code',
-    php: 'code',
-    vue: 'code',
-    svelte: 'code',
-    sh: 'code',
-    bash: 'code',
-    // 文档类
-    doc: 'doc',
-    docx: 'doc',
-    ppt: 'doc',
-    pptx: 'doc',
-    xls: 'doc',
-    xlsx: 'doc',
-    pdf: 'doc',
-    key: 'doc',
-    numbers: 'doc',
-    pages: 'doc',
-    // 文本/数据类
-    md: 'text',
-    markdown: 'text',
-    txt: 'text',
-    rtf: 'text',
-    json: 'text',
-    jsonc: 'text',
-    xml: 'text',
-    yaml: 'text',
-    yml: 'text',
-    toml: 'text',
-    csv: 'text',
-    ini: 'text',
-    conf: 'text',
-    log: 'text'
-};
-
-function getFileType(filePath: string): string {
-    const ext = path.extname(filePath).toLowerCase().slice(1);
-    return TYPE_MAP[ext] ?? 'default';
-}
-
 function buildPillHTML(
     filePath: string,
     label: string,
@@ -176,8 +109,8 @@ function buildPillHTML(
         lineSpan = `<span class="od-file-pill-line">:${line}${rangeText}</span>`;
     }
     return (
-        `<button type="button" class="od-file-pill" data-type="${getFileType(filePath)}" data-open-preview="${escapeHtml(filePath)}"${lineAttr} title="${escapeHtml(filePath)}">` +
-        `${FILE_ICON_SVG}<span class="od-file-pill-name">${escapeHtml(label)}</span>${lineSpan}</button>`
+        `<button type="button" class="od-file-pill" data-type="${getFilePillType(filePath)}" data-open-preview="${escapeHtml(filePath)}"${lineAttr} title="${escapeHtml(filePath)}">` +
+        `${FILE_PILL_ICON_SVG}<span class="od-file-pill-name">${escapeHtml(label)}</span>${lineSpan}</button>`
     );
 }
 

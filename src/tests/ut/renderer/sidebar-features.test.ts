@@ -1,5 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { parseHTML } from 'linkedom';
+import { enUs as rendererEnUs } from '../../../locale/en-us.js';
+import { zhCn as rendererZhCn } from '../../../locale/zh-cn.js';
 
 /**
  * 插件通过 ctx.features.disableFeature 禁用 memory / filesystem 特性后，
@@ -78,6 +80,7 @@ describe('侧边栏底部工具栏特性门控', () => {
             openSettingEditor: () => undefined
         } as never;
         await import('../../../renderer/components/sidebar.js');
+        await import('../../../renderer/components/notification.js');
     });
 
     beforeEach(() => {
@@ -88,6 +91,67 @@ describe('侧边栏底部工具栏特性门控', () => {
         document.body.appendChild(sidebar);
     });
 
+    it('接收列表时排除自动化子树，最近任务和分组不重复检查来源', () => {
+        const view = sidebar as any;
+        const readOrigin = jest.fn();
+        const chat = Object.defineProperty({ task_id: 'chat', task_name: 'Report' }, 'origin', { get: readOrigin });
+        view._acceptTasks([
+            { task_id: 'run', task_name: 'Report', origin: { type: 'automation' } },
+            { task_id: 'child', task_name: 'Child', parent_id: 'run' },
+            chat
+        ]);
+        expect(view._getRecentTasks(10)).toEqual([chat]);
+        view._getTaskHistoryGroups();
+        expect(readOrigin).toHaveBeenCalledTimes(1);
+    });
+
+    it('自动化权限优先于未读，重播不跳转，点击直达，处理后恢复未读', async () => {
+        await Promise.resolve();
+        const view = sidebar as any;
+        const open = jest.spyOn(window.globalControlAPI, 'openApplication');
+        const badge = sidebar.querySelector('.sb-automation-count')!;
+        view._unreadRuns = [{ id: 'other' }];
+        view._onPermissionRequest('normal', { taskId: 'chat' });
+        view._onPermissionRequest('request', { taskId: 'job' });
+        expect(badge.textContent).toContain('1');
+        view._acceptTasks([{ task_id: 'job', origin: { type: 'automation' } }]);
+        view._onPermissionRequest('request', { taskId: 'job' });
+        expect(badge.textContent).toBe(view._t('renderer.sidebar.automationPending'));
+        expect(sidebar.querySelector('#sb-collapsed-automation .sb-automation-count')!.textContent).toBe('!');
+        expect(open).not.toHaveBeenCalled();
+        (badge as HTMLElement).click();
+        expect(open).toHaveBeenCalledWith('todomgr', { automationTaskId: 'job' });
+        view._onPermissionDismiss('request');
+        expect(badge.textContent).toContain('1');
+        open.mockRestore();
+    });
+
+    it('自动化入口仅撤销实际标读的记录，跳过已读和新到的记录', async () => {
+        const panel = document.body.appendChild(document.createElement('notification-panel'));
+        Object.assign(HTMLElement.prototype, { animate: () => ({ finished: Promise.resolve() }) });
+        const first = ['first', 'alreadyRead'].map((id) => ({ automationId: 'one', id }));
+        const main = jest.spyOn(window.applicationRegistryAPI, 'callMainWorld');
+        main.mockImplementation(async (_, method) => (method === 'getUnreadRuns' ? first.slice() : [first[0]]));
+        await (sidebar as any).subscribeToAutomation();
+        const mark = sidebar.querySelector<HTMLButtonElement>('.sb-automation-read')!;
+        expect(mark.hidden).toBe(false);
+        // 胶囊文字与提示统一用动作式文案，且必须解析成真实词条而非裸 key 或空串
+        const labelText = mark.querySelector('.sb-automation-read-label')!.textContent;
+        expect([rendererEnUs['renderer.sidebar.markRead'], rendererZhCn['renderer.sidebar.markRead']]).toContain(
+            labelText
+        );
+        expect(mark.title).toBe(labelText);
+        expect(mark.getAttribute('aria-label')).toBe(labelText);
+        expect(sidebar.querySelector('.sb-collapsed-top .sb-automation-read')).toBeNull();
+        expect(sidebar.querySelector('#sb-collapsed-automation .sb-automation-count')!.textContent).toBe('2');
+        mark.click();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        first.push({ automationId: 'one', id: 'late' });
+        panel.querySelector<HTMLButtonElement>('.notification-toast .notification-action')!.click();
+        expect(main).toHaveBeenCalledWith('todomgr', 'setScheduledRead', first.slice(0, 2), true);
+        expect(main).toHaveBeenLastCalledWith('todomgr', 'setScheduledRead', [first[0]], false);
+        main.mockRestore();
+    });
     /** 模拟主进程 features:changed 推送 */
     function pushFeaturesState(state: FeatureStateFixture) {
         featuresState = state;
@@ -137,7 +201,7 @@ describe('侧边栏底部工具栏特性门控', () => {
         ];
         await sidebar.reloadApplicationList();
         const openApplication = jest.spyOn(window.globalControlAPI, 'openApplication');
-        const top = [...sidebar.querySelectorAll<HTMLButtonElement>('.sb-nav-row button')];
+        const top = [...sidebar.querySelectorAll<HTMLButtonElement>('.sb-nav-row .sb-nav-btn')];
         expect(top.map((button) => button.id)).toEqual([
             'create-task-btn',
             'open-task-search-btn',

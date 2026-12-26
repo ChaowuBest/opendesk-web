@@ -17,12 +17,11 @@
  */
 
 import { Channels } from './protocol';
-import type { BrowserState, TabInfo, PageSnapshot, IPCResponse, SnapshotExportResult } from './protocol';
+import type { TabInfo, PageSnapshot, IPCResponse, SnapshotExportResult } from './protocol';
 import { CDPSession, CDPSessionManager, getCDPLogger, setCDPLogger, type JavaScriptDialogInfo } from './cdp/session';
 import { captureSnapshot, resolveTargetCoords, type CapturedSnapshot } from './cdp/snapshot';
 import {
     isNestedRef,
-    parseRef,
     resolveNestedRefCoords,
     navigateToFrame,
     navigateIntoFrame,
@@ -34,7 +33,12 @@ import {
     type AriaNode
 } from './cdp/aria';
 import { resolveKey, modifiersBitmask, sleep, withRetry, describeRuntimeException, describeRefMiss } from './cdp/utils';
-import { OD_REF_QUERY_HELPER, OD_COMPOSED_ANCESTOR_HELPER, OD_VISIBLE_TEXT_HELPER } from './cdp/refQueryScript';
+import {
+    OD_REF_QUERY_HELPER,
+    OD_COMPOSED_ANCESTOR_HELPER,
+    OD_VISIBLE_TEXT_HELPER,
+    OD_FOCUS_HELPER
+} from './cdp/refQueryScript';
 import type { CDPLogger } from './cdp/session';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -362,6 +366,7 @@ export function makeExecuteScriptOnBrowser(id: string, script: string): string {
 export function makePressTabInDocumentScript(reverse: boolean): string {
     return `(() => {
         const reverse = ${reverse ? 'true' : 'false'};
+        ${OD_FOCUS_HELPER}
 
         function makeTabEvent(type) {
             const ev = new KeyboardEvent(type, {
@@ -378,14 +383,6 @@ export function makePressTabInDocumentScript(reverse: boolean): string {
                 /* ignore */
             }
             return ev;
-        }
-
-        function deepestActive(root) {
-            let active = root.activeElement || document.activeElement;
-            while (active && active.shadowRoot && active.shadowRoot.activeElement) {
-                active = active.shadowRoot.activeElement;
-            }
-            return active || document.body || document.documentElement;
         }
 
         function isElement(el) {
@@ -449,7 +446,7 @@ export function makePressTabInDocumentScript(reverse: boolean): string {
             return { focusedTag: tag, focusedText: text };
         }
 
-        const before = deepestActive(document);
+        const before = __odDeepActive();
         const eventTarget = before && before.dispatchEvent ? before : document.body || document.documentElement;
         const defaultAllowed = eventTarget.dispatchEvent(makeTabEvent('keydown'));
         let moved = false;
@@ -467,16 +464,13 @@ export function makePressTabInDocumentScript(reverse: boolean): string {
                     ? index <= 0 ? focusables.length - 1 : index - 1
                     : index < 0 || index >= focusables.length - 1 ? 0 : index + 1;
                 const next = focusables[nextIndex];
-                try {
-                    next.focus({ preventScroll: false });
-                } catch {
-                    next.focus();
-                }
+                // preventScroll=false：与浏览器 Tab 原生语义一致，把新焦点滚入视口
+                __odFocus(next, false);
                 moved = true;
             }
         }
 
-        const after = deepestActive(document);
+        const after = __odDeepActive();
         const keyupTarget = after && after.dispatchEvent ? after : eventTarget;
         keyupTarget.dispatchEvent(makeTabEvent('keyup'));
 
@@ -1889,6 +1883,7 @@ export class BrowserController {
                     ${OD_REF_QUERY_HELPER}
                     ${OD_COMPOSED_ANCESTOR_HELPER}
                     ${OD_VISIBLE_TEXT_HELPER}
+                    ${OD_FOCUS_HELPER}
                     var el = ${targetExpr};
                     if (!el) return JSON.stringify({ error: ${
                         isRef
@@ -1901,11 +1896,12 @@ export class BrowserController {
                     // browser's default focus-on-mousedown behavior, so clicking
                     // a text-entry control would leave document.activeElement on
                     // <body> and later focus-dependent input would land nowhere.
-                    // Focus in-page first: el.focus() only moves
-                    // document.activeElement inside the guest, it never steals OS
-                    // focus from the user, so this stays safe for background tasks.
+                    // Focus in-page first: __odFocus() only moves
+                    // document.activeElement inside the guest (补齐未聚焦 guest
+                    // 缺失的 focus/focusin 事件), it never steals OS focus from
+                    // the user, so this stays safe for background tasks.
                     if (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) {
-                        try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); }
+                        __odFocus(el);
                     }
                     // 遮挡校验（与 native 输入路径同一语义）：命中点元素与目标
                     // 不一致时仍执行点击（保证自动化成功率），但把 hitElement
@@ -2223,9 +2219,11 @@ export class BrowserController {
                 const escaped = JSON.stringify(value);
                 return `(() => {
                     ${OD_REF_QUERY_HELPER}
+                    ${OD_FOCUS_HELPER}
                     var el = ${refExpr};
                     if (!el) return;
                     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+                        __odFocus(el);
                         var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
                         var setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
                         if (setter) setter.call(el, ${escaped});
@@ -2237,7 +2235,7 @@ export class BrowserController {
                             // input）：textContent 直写会绕过受控编辑器（CodeMirror
                             // 类）的内部模型，造成"DOM 看似清空、编辑器状态未变"
                             // 的静默失联。
-                            try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); }
+                            __odFocus(el);
                             var cleared = false;
                             try {
                                 document.execCommand('selectAll', false);
@@ -2299,10 +2297,12 @@ export class BrowserController {
                             await executeTargetScript(
                                 `(() => {
                                     ${OD_REF_QUERY_HELPER}
+                                    ${OD_FOCUS_HELPER}
                                     var el = ${targetExpr};
                                     if (!el) return;
                                     var ch = ${chEscaped};
                                     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+                                        __odFocus(el);
                                         var start = el.selectionStart || 0;
                                         var v = el.value || '';
                                         var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -2314,11 +2314,7 @@ export class BrowserController {
                                         // element — make sure the editor has
                                         // in-page focus first, otherwise the
                                         // text lands on <body> and vanishes.
-                                        try {
-                                            if (document.activeElement !== el) el.focus({ preventScroll: true });
-                                        } catch (e2) {
-                                            if (document.activeElement !== el) el.focus();
-                                        }
+                                        __odFocus(el);
                                         document.execCommand('insertText', false, ch);
                                     }
                                     el.dispatchEvent(new KeyboardEvent('keydown', {
@@ -2340,10 +2336,12 @@ export class BrowserController {
                         const insertOutcome = (await executeTargetScript(
                             `(() => {
                                 ${OD_REF_QUERY_HELPER}
+                                ${OD_FOCUS_HELPER}
                                 var el = ${targetExpr};
                                 if (!el) return 'no-element';
                                 var text = ${escapedText};
                                 if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+                                    __odFocus(el);
                                     var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
                                     var setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
                                     if (setter) setter.call(el, text);
@@ -2352,7 +2350,7 @@ export class BrowserController {
                                     return 'value';
                                 }
                                 if (el.isContentEditable) {
-                                    try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); }
+                                    __odFocus(el);
                                     // Route through execCommand so the page sees a
                                     // real editing event stream (beforeinput/input).
                                     // A direct textContent assignment bypasses
@@ -3501,7 +3499,8 @@ export class BrowserManager {
                         url,
                         name: cookie.name,
                         value: cookie.value,
-                        domain: cookie.domain,
+                        // 显式传 domain 会把仅限当前主机的 Cookie 另存为同名域 Cookie。
+                        ...(cookie.hostOnly ? {} : { domain: cookie.domain }),
                         path: cookie.path,
                         secure: cookie.secure,
                         httpOnly: cookie.httpOnly,

@@ -255,8 +255,8 @@ export function createRendererBridge(
         // matchMedia unavailable in non-DOM test environments
     }
 
-    const invokeSaveSettingObject = async (settingObject: unknown) => {
-        const result = await channel.invoke<ChannelEnvelope>('setting:saveSettingObject', settingObject);
+    const invokeSaveSettingObject = async (settingObject: unknown, name = 'setting:saveSettingObject') => {
+        const result = await channel.invoke<ChannelEnvelope>(name, settingObject);
         if (!result || result.status !== 'ok') {
             throw new Error(result?.message || 'saving setting object failed');
         }
@@ -296,6 +296,9 @@ export function createRendererBridge(
                 sideEffectFailures: Array.isArray(result.sideEffectFailures) ? result.sideEffectFailures : []
             };
         },
+        updateModelSettings: (change: unknown) => invokeSaveSettingObject(change, 'setting:updateModelSettings'),
+        completeAgentMigration: (options: { skills?: boolean } = {}) =>
+            invokeOk(channel, 'setting:completeAgentMigration', options),
         onSettingChanged: (callback: (settingObject: unknown) => void) => settingChangedDispatcher.subscribe(callback),
         isFullscreen: async () => false,
         setFullscreen: async () => {
@@ -555,6 +558,7 @@ export function createRendererBridge(
         getSupportedModes: () => invokeOk(channel, 'mode:getSupportedModes'),
         setCurrentMode: (modeId: string) => invokeOk(channel, 'mode:setCurrentMode', modeId),
         setTaskMode: (taskId: string, modeId: string) => invokeOk(channel, 'mode:setTaskMode', taskId, modeId),
+        getWorkspaceDefaultMode: (workspace?: string) => invokeOk(channel, 'mode:getWorkspaceDefaultMode', workspace),
         onModeChanged: (callback: (modeId: unknown) => void) => modeChangedDispatcher.subscribe(callback),
         onTaskModeChanged: (callback: (taskId: unknown, modeId: unknown) => void) =>
             taskModeChangedDispatcher.subscribe(callback)

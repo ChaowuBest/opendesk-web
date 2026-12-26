@@ -9,19 +9,16 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { ordinaryTasks, type TaskListItem } from '../common/automation.js';
 import { normalizeWorkspace, resolveRootTaskId, taskParentMap } from '../common/utils/taskRoot.js';
 
 export { normalizeWorkspace };
 
 export type SidebarTaskView = 'time' | 'workspace';
 
-export interface SidebarTask {
-    task_id: string;
-    parent_id?: string;
-    task_name?: string | null;
+export interface SidebarTask extends TaskListItem {
     task_status?: string;
     completion_status?: string;
-    internal?: boolean;
     name_pending?: boolean;
     created_at?: string;
     updated_at?: string;
@@ -101,7 +98,7 @@ export function getSidebarRecentRootTasks(
     limit: number,
     archivedTaskIds: ReadonlySet<string> = new Set()
 ): SidebarTask[] {
-    return selectVisibleRootTasks(tasks, archivedTaskIds).slice(0, limit);
+    return selectVisibleRootTasks(ordinaryTasks(tasks), archivedTaskIds).slice(0, limit);
 }
 
 /** 统计侧边栏可见的根任务数量（口径同 getSidebarRecentRootTasks），供收起态菜单「查看更多任务」的阈值判断使用。 */
@@ -109,14 +106,14 @@ export function countSidebarVisibleRootTasks(
     tasks: SidebarTask[],
     archivedTaskIds: ReadonlySet<string> = new Set()
 ): number {
-    return selectVisibleRootTasks(tasks, archivedTaskIds).length;
+    return selectVisibleRootTasks(ordinaryTasks(tasks), archivedTaskIds).length;
 }
 
 /**
- * 侧边栏可见根任务：先按可见性过滤（父任务不可见时其子任务按孤儿根任务计入，与侧边栏列表一致），
- * 再排除自动化任务与已归档任务，按活动时间降序。
+ * 从已排除自动化子树的列表中取根任务：先按可见性过滤（父任务不可见时其子任务按孤儿根任务计入），
+ * 再排除已归档任务，按活动时间降序。
  */
-function selectVisibleRootTasks(tasks: SidebarTask[], archivedTaskIds: ReadonlySet<string> = new Set()): SidebarTask[] {
+export function selectVisibleRootTasks(tasks: SidebarTask[], archivedTaskIds: ReadonlySet<string>): SidebarTask[] {
     return buildRootItems(tasks, archivedTaskIds).map(({ task }) => task);
 }
 

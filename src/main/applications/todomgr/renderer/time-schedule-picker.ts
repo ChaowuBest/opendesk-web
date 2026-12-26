@@ -9,7 +9,11 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import { bindDropdownSelects, renderDropdownSelect, updateDropdownSelect } from '../../../../renderer/components/dropdown-select.js';
+import {
+    bindDropdownSelects,
+    renderDropdownSelect,
+    updateDropdownSelect
+} from '../../../../renderer/components/dropdown-select.js';
 import { Cron } from 'croner';
 import { escapeHtml } from '../../../../common/utils/escape.js';
 import { formatDatetimeLocal, wallClockParts } from '../timezone.js';
@@ -22,7 +26,12 @@ import {
 } from '../todo-recurrence.js';
 import { describeLegacyRecurrence, describeTodoRecurrence } from '../recurrence-description.js';
 import { getRecurrenceValidationIssue, type RecurrenceValidationField } from '../recurrence-validation.js';
-import { positionDropdown, renderDropdownButton, renderDropdownPanel, setDropdownExpanded } from '../../../../renderer/utils/dropdown-list.js';
+import {
+    positionDropdown,
+    renderDropdownButton,
+    renderDropdownPanel,
+    setDropdownExpanded
+} from '../../../../renderer/utils/dropdown-list.js';
 import { fixedLayerOrigin, visibleViewportRect } from '../../../../renderer/utils/window-frame.js';
 import { parseLegacyCronRecurrence } from '../legacy-cron.js';
 import { describeLegacyCronInTimezone, getLegacyRecurrenceInTimezone } from './legacy-timezone.js';
@@ -78,7 +87,7 @@ interface ExecutionPreviewOptions {
 export const TIME_SCHEDULE_CSS = `
 .tm-time-schedule { font-size:var(--fs-base); }
 .tm-time-schedule [hidden] { display:none !important; }
-.tm-frequency-tabs { display:flex; width:100%; box-sizing:border-box; padding:4px; gap:2px; border-radius:12px; background:var(--tm-surface-muted,#f2f2f2); margin-bottom:12px; container:tm-frequency-tabs / inline-size; }
+.tm-frequency-tabs { display:flex; width:100%; box-sizing:border-box; padding:4px; gap:2px; border-radius:12px; background:var(--tm-surface-muted,#f2f2f2); margin-bottom:8px; container:tm-frequency-tabs / inline-size; }
 .tm-frequency-tab { flex:1 1 0; min-width:0; display:flex; align-items:center; justify-content:center; gap:6px; padding:8px 10px; border:0; border-radius:9px; background:transparent; color:var(--tm-text-secondary); font:inherit; font-weight:500; white-space:nowrap; cursor:pointer; overflow:hidden; }
 .tm-frequency-tab[aria-selected="true"] { background:var(--tm-surface,#fff); color:var(--tm-text); box-shadow:0 1px 4px #0002; font-weight:600; }
 .tm-frequency-tab-icon { flex:none; }
@@ -113,13 +122,12 @@ export const TIME_SCHEDULE_CSS = `
 .tm-frequency-interval-line > .od-dropdown { width: auto; min-width: 84px; --od-dropdown-compact-height: 38px; }
 .tm-dt-time-row .od-dropdown,
 #tm-frequency-time-field .od-dropdown { width: 54px; --od-dropdown-padding: 6px; --od-dropdown-gap: 4px; }
-#tm-frequency-time-field .od-dropdown { --od-dropdown-compact-height: 32px; }
+#tm-frequency-time-field .od-dropdown { --od-dropdown-compact-height: 38px; }
 #tm-frequency-time-field .od-dropdown-control { font-size: var(--fs-md); }
 .tm-frequency-note { font-size:var(--fs-sm); line-height:1.6; color:var(--tm-text-tertiary,#888); margin-top:7px; }
 .tm-frequency-error { margin-top:6px; color:var(--od-error,#DC2626); font-size:var(--fs-base); line-height:1.5; }
 .tm-frequency-interval-line .tm-frequency-error { flex-basis:100%; margin-top:0; }
 .tm-time-schedule [aria-invalid="true"][aria-describedby]:not(.od-dropdown-control) { border-color:var(--od-error,#DC2626); outline-color:var(--od-error,#DC2626); }
-.tm-time-schedule .tm-cron-preview { font-family:inherit; line-height:1.6; background:var(--tm-surface-muted); color:var(--tm-text-secondary); }
 .tm-frequency-anchor { width:100%; box-sizing:border-box; padding:8px; border:1px solid var(--tm-border); border-radius:8px; color:var(--tm-text); background:var(--tm-input-bg); font:inherit; }
 `;
 
@@ -278,36 +286,32 @@ export class TimeSchedulePicker {
             <div class="tm-frequency-tabs" role="tablist" aria-label="${escapeHtml(this.t('renderer.todo.frequency.label'))}">
                 ${FREQUENCY_TABS.map((tab) => this.renderTab(tab)).join('')}
             </div>
-            <div id="tm-frequency-period-panel" role="tabpanel" aria-labelledby="tm-frequency-period-tab">
-                ${renderDropdownButton({ attributes: 'id="tm-frequency-period-trigger" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="tm-frequency-period-options"' })}
+            <div id="tm-frequency-period-panel" class="flex flex-wrap items-start gap-3" role="tabpanel" aria-labelledby="tm-frequency-period-tab">
+                <div class="tm-frequency-period-field min-w-0 flex-[1_1_144px]">
+                    <label class="tm-edit-label" for="tm-frequency-period-trigger">${escapeHtml(this.t('renderer.todo.frequency.label'))}</label>
+                    ${renderDropdownButton({ attributes: 'id="tm-frequency-period-trigger" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="tm-frequency-period-options"' })}
+                </div>
                 ${renderDropdownPanel({
                     id: 'tm-frequency-period-options',
                     className: 'tm-frequency-menu',
                     attributes: 'role="listbox"',
-                    content: [
-                    'once',
-                    'daily',
-                    'weekly',
-                    'biweekly',
-                    'monthly',
-                    'yearly'
-                ]
-                    .map((mode) => {
-                        const submenuId = PERIOD_SUBMENU_IDS[mode as Period];
-                        return `<button type="button" role="option" class="od-dropdown-option" data-period-mode="${mode}" aria-selected="${mode === this.period}"${submenuId ? ` aria-haspopup="dialog" aria-expanded="false" aria-controls="${submenuId}"` : ''}>${escapeHtml(this.t(`renderer.todo.frequency.period.${mode}`))}${submenuId ? '<span class="tm-frequency-option-icons" aria-hidden="true"><span class="od-dropdown-checkmark"></span><span class="od-dropdown-chevron" data-direction="right"></span></span>' : ''}</button>`;
-                    })
-                    .join('')
+                    content: ['once', 'daily', 'weekly', 'biweekly', 'monthly', 'yearly']
+                        .map((mode) => {
+                            const submenuId = PERIOD_SUBMENU_IDS[mode as Period];
+                            return `<button type="button" role="option" class="od-dropdown-option" data-period-mode="${mode}" aria-selected="${mode === this.period}"${submenuId ? ` aria-haspopup="dialog" aria-expanded="false" aria-controls="${submenuId}"` : ''}>${escapeHtml(this.t(`renderer.todo.frequency.period.${mode}`))}${submenuId ? '<span class="tm-frequency-option-icons" aria-hidden="true"><span class="od-dropdown-checkmark"></span><span class="od-dropdown-chevron" data-direction="right"></span></span>' : ''}</button>`;
+                        })
+                        .join('')
                 })}
                 <div id="tm-frequency-legacy" class="tm-frequency-note">${escapeHtml(this.t('renderer.todo.frequency.legacyHint'))}<button type="button" class="tm-btn" id="tm-frequency-replace">${escapeHtml(this.t('renderer.todo.frequency.replaceLegacy'))}</button></div>
-                <div id="tm-frequency-once" class="tm-frequency-field"></div>
-                <div id="tm-frequency-calendar-fields">
+                <div id="tm-frequency-once" class="min-w-0 flex-[2_1_144px]"></div>
+                <div id="tm-frequency-calendar-fields" class="flex flex-wrap gap-3 min-w-0 flex-[2_1_144px]">
                 <div id="tm-frequency-period-weekdays" class="tm-frequency-field"><label class="tm-edit-label" for="tm-frequency-period-days">${escapeHtml(this.t('renderer.todo.frequency.weekdays'))}</label><div data-days-host="period"></div></div>
                 <div id="tm-frequency-anchor" class="tm-frequency-field"><label class="tm-edit-label" for="tm-frequency-anchor-week">${escapeHtml(this.t('renderer.todo.frequency.anchorWeek'))}</label><input type="date" class="tm-frequency-anchor" id="tm-frequency-anchor-week" value="${escapeHtml(anchorDate)}"><div class="tm-frequency-note">${escapeHtml(this.t('renderer.todo.frequency.anchorWeekHint'))}</div></div>
                 <div id="tm-frequency-month-field" class="tm-frequency-field"><label class="tm-edit-label" for="tm-frequency-month">${escapeHtml(this.t('renderer.todo.frequency.month'))}</label><div data-calendar-host="months"></div></div>
                 <div id="tm-frequency-day-field" class="tm-frequency-field"><label class="tm-edit-label" for="tm-frequency-day">${escapeHtml(this.t('renderer.todo.frequency.day'))}</label><div data-calendar-host="dates"></div></div>
                 <div id="tm-frequency-time-field" class="tm-frequency-field">
                     <label class="tm-edit-label">${escapeHtml(this.t('renderer.todo.frequency.time'))}</label>
-                    <div class="tm-cron-row">${this.renderTimeSelect('hour', 24, hour)}<span>:</span>${this.renderTimeSelect('minute', 60, minute)}</div>
+                    <div class="tm-cron-row flex items-center gap-2 flex-wrap">${this.renderTimeSelect('hour', 24, hour)}<span>:</span>${this.renderTimeSelect('minute', 60, minute)}</div>
                 </div>
                 </div>
             </div>
@@ -333,7 +337,7 @@ export class TimeSchedulePicker {
                 <input type="text" class="tm-edit-input tm-frequency-cron-input" id="tm-cron-custom-input" value="${escapeHtml(this.original?.recurrence === undefined ? (this.original?.cronExpression ?? '') : '')}" placeholder="${escapeHtml(this.t('renderer.todo.cron.customPlaceholder'))}" autocomplete="off" spellcheck="false">
                 <a class="tm-cron-help-link" href="https://support.huaweicloud.com/usermanual-coc/coc_um_05_03_03.html" target="_blank" rel="noopener"><i class="fas fa-circle-question" aria-hidden="true"></i>${escapeHtml(this.t('renderer.todo.cron.helpText'))}</a>
             </div>
-            <div class="tm-cron-preview" id="tm-cron-preview" aria-live="polite"></div>
+            <div class="tm-cron-preview mt-1.5 fs-sm leading-[1.6] text-(--tm-text-muted)" id="tm-cron-preview" aria-live="polite"></div>
             <div class="tm-frequency-note" id="tm-frequency-next-run" aria-live="polite" hidden></div>
             <div class="tm-frequency-error" id="tm-frequency-validation-error" role="alert" hidden></div>
         </div>`;
@@ -351,7 +355,8 @@ export class TimeSchedulePicker {
         });
         this.root.addEventListener('change', (event) => this.onChange(event));
         this.root.addEventListener('keydown', (event) => {
-            if (event.key === 'Escape') {
+            if (event.key === 'Escape' && this.menuTrigger) {
+                event.preventDefault();
                 this.closeMenus(true);
                 return;
             }
@@ -429,7 +434,12 @@ export class TimeSchedulePicker {
                 className: 'tm-frequency-menu',
                 attributes: `role="dialog" aria-label="${label}"`,
                 header: `${this.renderPeriodBack('days')}<label class="od-dropdown-option tm-frequency-day-option tm-frequency-select-all"><input type="checkbox" data-select-all="period">${escapeHtml(this.t('renderer.todo.frequency.selectAll'))}</label>`,
-                content: [1, 2, 3, 4, 5, 6, 0].map((day) => `<label class="od-dropdown-option tm-frequency-day-option"><input type="checkbox" data-day-scope="period" data-weekday="${day}">${escapeHtml(this.dayName(day))}</label>`).join('')
+                content: [1, 2, 3, 4, 5, 6, 0]
+                    .map(
+                        (day) =>
+                            `<label class="od-dropdown-option tm-frequency-day-option"><input type="checkbox" data-day-scope="period" data-weekday="${day}">${escapeHtml(this.dayName(day))}</label>`
+                    )
+                    .join('')
             })}`;
         this.syncDays();
     }
@@ -455,7 +465,10 @@ export class TimeSchedulePicker {
                 attributes: `role="dialog" aria-label="${label}"`,
                 header: `${this.renderPeriodBack(kind)}<label class="od-dropdown-option tm-frequency-day-option tm-frequency-select-all"><input type="checkbox" data-calendar-select-all="${kind}">${escapeHtml(this.t(`renderer.todo.frequency.${month ? 'selectAllMonths' : 'selectAllDates'}`))}</label>`,
                 content: Array.from({ length: month ? 12 : 31 }, (_, index) => index + 1)
-                    .map((value) => `<label class="od-dropdown-option tm-frequency-day-option"><input type="checkbox" data-calendar-kind="${kind}" data-calendar-value="${value}">${escapeHtml(this.calendarLabel(kind, value))}</label>`)
+                    .map(
+                        (value) =>
+                            `<label class="od-dropdown-option tm-frequency-day-option"><input type="checkbox" data-calendar-kind="${kind}" data-calendar-value="${value}">${escapeHtml(this.calendarLabel(kind, value))}</label>`
+                    )
                     .join('')
             })}`;
         this.syncCalendar(kind);

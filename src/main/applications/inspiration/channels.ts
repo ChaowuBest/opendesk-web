@@ -12,8 +12,8 @@
 /**
  * 灵感社区来源（渠道）的领域模型。
  *
- * 一个来源就是一份「托管在某个地址上的灵感社区清单 catalog.json」。来源列表来自用户配置
- * （`applications.inspiration.channels`），其中：
+ * 一个来源就是一份「托管在某个地址上的灵感社区清单 catalog.json」。插件提供的来源由宿主
+ * 动态读取，不进入用户配置。用户配置（`applications.inspiration.channels`）中：
  * - 系统默认（官方）来源固定排在最前面，地址写死在 `INSPIRATION_COMMUNITY_CATALOG_URL`
  *   （GitCode 归档 release 的静态资产），用户只能启/禁，不能改名、改地址或删除；
  * - 用户添加的来源由用户自己填名字和清单地址，添加/修改前必须联网验证清单可解析。
@@ -24,13 +24,38 @@
 
 import { t } from './locale/main.js';
 import { parseCommunityCatalogDocument, INSPIRATION_COMMUNITY_CATALOG_URL } from './community.js';
-import { OFFICIAL_INSPIRATION_CHANNEL_ID, type InspirationCommunityCaseEntry } from './common.js';
+import {
+    INSPIRATION_PLUGIN_CHANNEL_PREFIX,
+    OFFICIAL_INSPIRATION_CHANNEL_ID,
+    type InspirationCommunityCaseEntry
+} from './common.js';
 import { toErrorMessage } from '../../../common/utils/error.js';
 
 // 官方清单地址直接复用 community.ts 的常量（GitCode 归档 catalog.json），
 // 两处引用同一份定义，官方地址变更时不会出现两处不同步；
 // 官方渠道 id 定义在 common.ts：渲染层渠道页签按它兜底，不能经 community.ts 进 renderer 构建链
 export { INSPIRATION_COMMUNITY_CATALOG_URL, OFFICIAL_INSPIRATION_CHANNEL_ID };
+
+/** 插件仓库在 provider 汇总时的数量上限（跨插件合计），超过的仓库不进入灵感页 */
+export const MAX_PLUGIN_INSPIRATION_CHANNELS = 5;
+
+/** 插件提供的来源：独立命名空间（`plugin:` 前缀），不进入用户配置，随插件生命周期变化。 */
+let pluginChannelProvider: (() => InspirationChannel[]) | undefined;
+
+export function registerInspirationChannelProvider(provider: () => InspirationChannel[]): () => void {
+    pluginChannelProvider = provider;
+    return () => {
+        if (pluginChannelProvider === provider) pluginChannelProvider = undefined;
+    };
+}
+
+export function hasPluginInspirationChannelProvider(): boolean {
+    return pluginChannelProvider !== undefined;
+}
+
+export function listPluginInspirationChannels(): InspirationChannel[] {
+    return pluginChannelProvider?.() ?? [];
+}
 
 /** 自定义来源数量上限（系统默认来源不计入）：每个来源在灵感页占一个页签，不设上限会被异常配置撑爆界面 */
 export const MAX_INSPIRATION_CHANNELS = 20;
@@ -86,7 +111,7 @@ export function normalizeInspirationChannels(raw: unknown): InspirationChannel[]
         if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
         const record = item as Record<string, unknown>;
         const id = asText(record.id);
-        if (!id) continue;
+        if (!id || id.startsWith(INSPIRATION_PLUGIN_CHANNEL_PREFIX)) continue;
         const isEnabled = record.isEnabled !== false;
         if (id === OFFICIAL_INSPIRATION_CHANNEL_ID) {
             // 与自定义来源一致：id 重复时保留先出现的那条

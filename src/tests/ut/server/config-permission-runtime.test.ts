@@ -270,11 +270,13 @@ describe('OpenCode config permission runtime', () => {
             },
             getAgent: () => agent,
             getWorkspace: () => '/workspace',
+            persistLater: jest.fn(),
             buildSystemPrompt: jest.fn(async () => 'new system prompt'),
             installBuiltSystemPrompt: jest.fn(),
             refreshBaseToolsets: jest.fn(async () => undefined),
             task_manager_state: {
-                clearLazyTaskSystemPromptRefresh: jest.fn()
+                clearLazyTaskSystemPromptRefresh: jest.fn(),
+                notifyTaskModeChanged: jest.fn()
             }
         } as any;
 
@@ -286,6 +288,11 @@ describe('OpenCode config permission runtime', () => {
         );
 
         expect(task.harnessContext.permission).toBe(wrapper);
+        expect(task.persistLater).toHaveBeenCalled();
+        expect(task.task_manager_state.notifyTaskModeChanged).toHaveBeenCalledWith(
+            'task-mode-change',
+            'test-unlimited'
+        );
         runtime.reload({ bash: { 'rm *': 'ask' } });
         await expect(
             wrapper.check({ resourceType: 'file', action: 'read', resourcePath: '/outside/file.txt' })

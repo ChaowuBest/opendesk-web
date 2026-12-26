@@ -10,6 +10,7 @@
  */
 
 import fs from 'fs';
+import { parseJsonChunkedAsync } from '../../utils/json-chunked-parse.js';
 import { ChatContext, UserMessage, AssistantMessage } from '../messages.js';
 import {
     ToolResultReplacementStates,
@@ -92,12 +93,16 @@ export function serializeTask(task: TaskState): object {
         returned_user_inputs: task.inputQueue.returnedSnapshot(),
         parent_id: task.parent_id,
         task_name: task.task_name,
+        ...(task.codexImport && { codexImport: task.codexImport }),
         task_status: task.task_status,
         ...(task.idlePruneAllowed ? { idle_prune_allowed: true } : {}),
         ...(task.internal === true ? { internal: true } : {}),
         model: task.model,
         reasoningEffort: task.reasoningEffort,
         agentId: task.agentId ?? null,
+        // 任务级模式记忆：切换模式后由 persistLater() 落盘，重启时按任务自身模式恢复，
+        // 工作空间默认模式只作为新建任务与未记录模式的老任务的初始值。
+        activeModeId: task.activeModeId,
         custom_system_prompt: task.custom_system_prompt ?? null,
         current_locale: task.currentLocale ?? null,
         chat_context: task.chat_context.toJSON(),
@@ -247,6 +252,7 @@ function applyTaskJson(task: TaskState, task_json: any): void {
     task.task_id = task_json.task_id;
     task.parent_id = typeof task_json.parent_id === 'string' ? task_json.parent_id : null;
     task.task_name = typeof task_json.task_name === 'string' ? task_json.task_name : null;
+    task.codexImport = task_json.codexImport as TaskState['codexImport'];
     const wasRunningAtShutdown = task_json.task_status === 'running';
     task.task_status = task_json.task_status === 'running' ? 'failed' : task_json.task_status;
     task.internal = task_json.internal === true ? true : undefined;
@@ -260,6 +266,9 @@ function applyTaskJson(task: TaskState, task_json: any): void {
             : task_json.agentId === null
               ? undefined
               : AgentRegistry.getMainAgent().agentId;
+    // 老任务文件里没有 activeModeId：保持 undefined，由懒加载 harness 初始化器
+    // 回落到工作空间默认模式（或进程当前模式）。
+    task.activeModeId = typeof task_json.activeModeId === 'string' ? task_json.activeModeId : undefined;
     task.chat_context = ChatContext.assign(task_json.chat_context);
     task.inputQueue.restore(task_json.pending_user_inputs, task_json.returned_user_inputs);
     // A persisted in-flight request cannot resume after restart. Recover its unconsumed inputs as drafts.
@@ -331,7 +340,16 @@ export function deserializeTaskData(task_json: Record<string, unknown>, taskMana
  * 读取完整任务 JSON 文件，填充 chat_context 等重字段。
  */
 export function loadFullTaskData(task: TaskState, taskJsonPath: string): void {
-    const task_json = JSON.parse(fs.readFileSync(taskJsonPath, 'utf8'));
+    applyLoadedTaskJson(task, taskJsonPath, JSON.parse(fs.readFileSync(taskJsonPath, 'utf8')));
+}
+
+/** 异步读取并分片解析任务 JSON，供异步入口在打开任务时避免同步解析大文件。 */
+export async function readTaskJsonAsync(taskJsonPath: string): Promise<unknown> {
+    return await parseJsonChunkedAsync(await fs.promises.readFile(taskJsonPath, 'utf8'));
+}
+
+/** 把已解析的任务 JSON 应用到 TaskState（与 loadFullTaskData 共用同一套校验与字段恢复）。 */
+export function applyLoadedTaskJson(task: TaskState, taskJsonPath: string, task_json: any): void {
     if (task_json.task_id !== task.task_id) {
         throw new Error(
             `task ID mismatch while loading ${taskJsonPath}: expected ${task.task_id}, got ${String(task_json.task_id)}`
@@ -496,7 +514,8 @@ export function forkTask(task: TaskState, upToMessageId?: string): TaskState {
     forkedTask.task_name = task.task_name ? `${task.task_name}-fork` : null;
 
     // Partial fork (from a specific message) creates a clean snapshot: stopped status, fresh timestamps
-    if (upToMessageId) {
+    // 自动化的调度、运行实例与投递只属于原任务，副本随时可以作为普通对话继续。
+    if (upToMessageId || task.origin?.type === 'automation') {
         forkedTask.task_status = 'stopped';
         forkedTask.started_at = undefined;
         forkedTask.finished_at = new Date();

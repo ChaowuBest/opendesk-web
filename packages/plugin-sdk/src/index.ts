@@ -1577,12 +1577,24 @@ export interface PluginMcpRegistryDefinition extends PluginRegistryMeta {
     getDetail(id: string): Promise<PluginRegistryMcp | null>;
 }
 
-/** ctx.registry 能力：注册技能 / MCP 注册表市场与模型供应商 */
+/** 灵感仓库：仅内置 system 插件可注册；宿主加载社区清单，并负责案例下载与安装校验 */
+export interface PluginInspirationRegistryDefinition {
+    /** 插件内唯一的稳定标识（以字母开头，只允许字母、数字、点、下划线和连字符） */
+    readonly id: string;
+    /** 仓库的展示名称 */
+    readonly label: string;
+    /** 符合灵感社区清单协议的 HTTP(S) catalog.json 地址 */
+    readonly catalogUrl: string;
+}
+
+/** ctx.registry 能力：注册技能 / MCP 市场、灵感仓库与模型供应商 */
 export interface RegistryCapability {
     /** 继承 OpenDesk 代理配置的 fetch；registry 实现内的网络请求应使用它 */
     readonly fetch: (input: string | URL, init?: RequestInit) => Promise<Response>;
     registerSkillRegistry(definition: PluginSkillRegistryDefinition): PluginRegistration;
     registerMcpRegistry(definition: PluginMcpRegistryDefinition): PluginRegistration;
+    /** 仅内置 system 插件可调用；宿主汇总最多取前 5 个仓库 */
+    registerInspirationRegistry(definition: PluginInspirationRegistryDefinition): PluginRegistration;
     /** 注册即实例化的模型供应商；商用供应商可同时提供登录/登出能力 */
     registerModelProvider(provider: PluginModelProvider | PluginCommercialModelProvider): PluginRegistration;
     /** 登录完成或运行期刷新供应商模型清单 */

@@ -1162,6 +1162,19 @@ export class Setting {
         return this.getModelInstance(this.data.default_vision_model, 'chat');
     }
 
+    isDefaultModelReferenceValid(alias: string, expectedType: ModelType | undefined, target = this.data): boolean {
+        if (!alias) return true;
+        const providerName = Setting.builtinModelProvider?.providerName;
+        // 内置模型尚未注册或未登录时，也不应清除已持久化的引用。
+        if (
+            (providerName !== undefined && alias.startsWith(`${providerName}/`)) ||
+            target.builtin_models.some((model) => model.alias === alias)
+        )
+            return true;
+        const actualType = target.models.findLast((model) => model.alias === alias)?.model_type;
+        return actualType !== undefined && (expectedType === undefined || actualType === expectedType);
+    }
+
     /**
      * 就地规范化传入配置里的 default_*_model 引用：
      * 把指向不存在的模型（或类型不匹配）的引用清空成空字符串，避免启动时因找不到默认模型而崩溃。
@@ -1171,7 +1184,6 @@ export class Setting {
      * @returns 是否发生了改动
      */
     private normalizeDefaultModelReferences(target: SettingData): boolean {
-        const modelTypes = new Map(target.models.map((m) => [m.alias, m.model_type] as const));
         const defaultModelFields = [
             { field: 'default_model', expectedType: 'chat' },
             { field: 'default_quick_model', expectedType: 'chat' },
@@ -1184,19 +1196,7 @@ export class Setting {
         let changed = false;
         for (const { field, expectedType } of defaultModelFields) {
             const alias = target[field] as string;
-            const providerName = Setting.builtinModelProvider?.providerName;
-            // 内置虚拟模型（如账号内置模型）不在 models 列表中，不因缺失而清除引用；
-            // 未登录时由解析层返回 null 做优雅降级。
-            // 同时兼顾启动时序：provider 尚未注册（providerName 为空）时，只要该别名
-            // 已持久化在 builtin_models 中，也应予以保留，避免默认模型引用被过早清除。
-            const isBuiltinAlias =
-                (providerName !== undefined && alias.startsWith(`${providerName}/`)) ||
-                target.builtin_models.some((model) => model.alias === alias);
-            if (alias && isBuiltinAlias) {
-                continue;
-            }
-            const actualType = modelTypes.get(alias);
-            if (alias && (!actualType || (expectedType !== undefined && actualType !== expectedType))) {
+            if (!this.isDefaultModelReferenceValid(alias, expectedType, target)) {
                 (target as Record<string, unknown>)[field] = '';
                 changed = true;
             }

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Copyright (c) 2026 The OpenDesk Team
  * OpenDesk is licensed under Mulan PSL v2.
  * You can use this software according to the terms and conditions of the Mulan PSL v2.
@@ -72,7 +72,19 @@ export async function runSseSession(stream: SSEStreamingApi, options: SseSession
             .catch(stop);
     };
 
+    // Listen for aborts before the first write: a client can disappear while
+    // that write is in flight, and an abort that lands before the listener is
+    // attached is never replayed, leaving the handler parked on `closed`.
+    stream.onAbort(stop);
+    if (stream.aborted) {
+        stop();
+        return;
+    }
+
     await stream.writeSSE({ event: 'message', data: JSON.stringify(options.initial()) });
+    if (done) {
+        return;
+    }
 
     heartbeat = setInterval(() => {
         if (done) {
@@ -87,8 +99,6 @@ export async function runSseSession(stream: SSEStreamingApi, options: SseSession
         }
         writeEvent(payload);
     });
-
-    stream.onAbort(stop);
 
     await closed;
 }

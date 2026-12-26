@@ -49,12 +49,28 @@ export function registerApplicationRegistryHandlers(
 
         if (application === undefined) {
             return { status: 'error', message: `application ${bundleName} not found` };
-        } else if (!ApplicationRegistry.hasGlobalWorker()) {
+        }
+        if (!ApplicationRegistry.hasApplicationWorker(application)) {
+            return { status: 'error', message: `worker ${bundleName} not found` };
+        }
+        // 与 callWorker 一致：启动期 worker 可能尚未 spawn，等不到再按未初始化处理
+        if (!(await ApplicationRegistry.ensureGlobalWorkerReady())) {
             return { status: 'error', message: 'global worker not initialized yet' };
+        }
+        // 等待 worker 期间窗口关闭或 frame 销毁时不再启动流（内部 IPC 协议错误串，不作为 UI 文案展示）。
+        // frame 销毁后 senderFrame getter 会返回 null，同样视为调用方已消失
+        const callerGone = () =>
+            event.sender.isDestroyed() || event.senderFrame === null || event.senderFrame.isDestroyed();
+        if (callerGone()) {
+            return { status: 'error', message: 'caller frame destroyed' };
         }
 
         try {
             const callback = (chunk: any, error?: string) => {
+                if (callerGone()) {
+                    ApplicationRegistry.pendingStreamRequests.delete(requestId);
+                    return;
+                }
                 event.senderFrame?.send?.(`applicationRegistry:streamChunk:${requestId}`, chunk, error);
             };
             ApplicationRegistry.pendingStreamRequests.set(requestId, callback);
@@ -69,6 +85,7 @@ export function registerApplicationRegistryHandlers(
 
             return { status: 'ok', requestId: requestId };
         } catch (error) {
+            ApplicationRegistry.pendingStreamRequests.delete(requestId);
             return { status: 'error', message: toErrorMessage(error) };
         }
     });

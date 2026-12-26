@@ -9,6 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { ordinaryTasks, type TaskListItem } from '../../../common/automation.js';
 import { Worker } from 'node:worker_threads';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -17,11 +18,8 @@ import type { TaskSearchMessage, TaskSearchRequest } from './protocol.js';
 import type { TaskSearchResponse } from '../../../common/task-search.js';
 import { TASK_SEARCH_MAX_QUERY, TASK_SEARCH_MAX_RESULTS } from '../../../common/task-search.js';
 
-export type SearchTaskMetadata = {
-    task_id: string;
-    task_name?: string | null;
+export type SearchTaskMetadata = TaskListItem & {
     workspace?: string | null;
-    internal?: boolean;
     name_pending?: boolean;
 };
 
@@ -44,7 +42,7 @@ export async function searchVisibleTasks(
         throw new Error('Invalid task search request');
     const data = await service.search(query, limit, clientId);
     const visible = new Map(
-        getTasks()
+        ordinaryTasks(getTasks())
             .filter((task) => task.internal !== true && Boolean(task.task_name?.trim() || task.name_pending))
             .map((task) => [task.task_id, task])
     );

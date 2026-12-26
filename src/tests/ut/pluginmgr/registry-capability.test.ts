@@ -37,6 +37,61 @@ function createMcpRegistryDefinition(
 }
 
 describe('PluginHost registry capability', () => {
+    test('非 system 插件拒绝注册灵感仓库', async () => {
+        const host = new PluginHost();
+        const entry = await host.activate(
+            definePlugin({
+                id: 'inspiration-registry',
+                capabilities: ['registry'],
+                setup(ctx) {
+                    ctx.registry.registerInspirationRegistry({
+                        id: 'examples',
+                        label: 'Examples',
+                        catalogUrl: 'https://example.com/catalog.json'
+                    });
+                }
+            }),
+            { origin: 'test:inspiration-registry' }
+        );
+        expect(entry.status).toBe('error');
+        expect(entry.diagnostics[0]?.detail).toBe('plugin.inspiration_registry_system_only:inspiration-registry');
+        expect(host.listInspirationRegistries()).toEqual([]);
+    });
+
+    test.each([
+        {
+            capabilities: [] as const,
+            catalogUrl: 'https://example.com/catalog.json',
+            error: 'plugin.capability_not_declared:registry'
+        },
+        {
+            capabilities: ['registry'] as const,
+            catalogUrl: 'file:///tmp/catalog.json',
+            error: 'plugin.registry_catalog_url_invalid:examples'
+        },
+        {
+            capabilities: ['registry'] as const,
+            catalogUrl: 'https://example.com/catalog.json',
+            error: 'Plugin registry already registered: examples'
+        }
+    ])('拒绝非法灵感仓库注册：$error', async ({ capabilities, catalogUrl, error }) => {
+        const host = new PluginHost();
+        const entry = await host.activate(
+            definePlugin({
+                id: 'inspiration-registry',
+                capabilities: [...capabilities],
+                setup(ctx) {
+                    const definition = { id: 'examples', label: 'Examples', catalogUrl };
+                    ctx.registry.registerInspirationRegistry(definition);
+                    ctx.registry.registerInspirationRegistry(definition);
+                }
+            }),
+            { origin: 'test:inspiration-registry', system: true }
+        );
+        expect(entry.status).toBe('error');
+        expect(entry.diagnostics[0]?.detail).toBe(error);
+        expect(host.listInspirationRegistries()).toEqual([]);
+    });
     test('注册技能/MCP 注册表需要 registry capability 并被 host 收集', async () => {
         const host = new PluginHost();
         const skillDefinition = createSkillRegistryDefinition();

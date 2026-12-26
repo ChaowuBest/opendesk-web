@@ -9,7 +9,10 @@
  * See the Mulan PSL v2 for more details.
  */
 
-import { Setting } from '../../utils/setting.js';
+import { z } from 'zod';
+import { applyModelOrder } from '../../../common/model-settings.js';
+import { REASONING_EFFORT_VALUES } from '../../aikernel/types/reasoning.js';
+import { isChatModel, Setting } from '../../utils/setting.js';
 import { QuickPassHelper } from '../../utils/quickpass.js';
 import { logger, setDebugMode } from '../../utils/logger.js';
 import {
@@ -20,6 +23,7 @@ import {
 import { onNetworkConfigChanged } from '../../utils/proxy-env.js';
 import { LLM } from '../../aikernel/llm.js';
 import { ApplicationRegistry, notifyWorkerSettingUpdate } from '../registry.js';
+import { getFeatureManager } from '../../../common/features/manager.js';
 import { prepareFileMgrWorkspaceSettings } from '../filemgr/workspace.js';
 import { notifyFileMgrEmbeddingConfigChanged } from '../filemgr/embedding-config.js';
 import { toErrorMessage } from '../../../common/utils/error.js';
@@ -36,6 +40,20 @@ export interface SettingsApplicationOptions extends SettingsRuntimeOptions {
 export type SettingsApplicationResult =
     | { status: 'ok'; data: ReturnType<Setting['getData']>; sideEffectFailures: SettingSideEffectFailure[] }
     | { status: 'error'; message: string };
+
+function modelSettingsSideEffects(options: SettingsRuntimeOptions): SettingSideEffect[] {
+    return [
+        { label: 'llm-adapter-cache', run: () => LLM.clearAdapterCache() },
+        {
+            label: 'worker-settings-sync',
+            run: () =>
+                notifyWorkerSettingUpdate(Setting.getInstance().getData(), {
+                    preferredSystemLanguages:
+                        options.getPreferredSystemLanguages?.() ?? options.preferredSystemLanguages
+                })
+        }
+    ];
+}
 
 /** Save shared settings and apply the existing blocking/background side-effect policy. */
 export async function saveSettingObject(
@@ -62,17 +80,8 @@ export async function saveSettingObject(
 
     // 阻塞组：调用方依赖其完成后的状态，且都是进程内调用，耗时为毫秒级
     const blockingEffects: SettingSideEffect[] = [
-        // 模型配置可能已变更，清理 adapter 缓存使旧连接池释放
-        { label: 'llm-adapter-cache', run: () => LLM.clearAdapterCache() },
-        // 通知 Worker 线程更新设置，使新的模型配置立即生效
-        {
-            label: 'worker-settings-sync',
-            run: () =>
-                notifyWorkerSettingUpdate(Setting.getInstance().getData(), {
-                    preferredSystemLanguages:
-                        options.getPreferredSystemLanguages?.() ?? options.preferredSystemLanguages
-                })
-        },
+        // 模型配置可能已变更，清理旧连接池并同步 Worker。
+        ...modelSettingsSideEffects(options),
         {
             label: 'filemgr-embedding-config',
             run: () => notifyFileMgrEmbeddingConfigChanged(oldSettings, Setting.getInstance().getData())
@@ -123,6 +132,67 @@ export async function saveSettingObject(
     return { status: 'ok', data: Setting.getInstance().getData(), sideEffectFailures };
 }
 
+const ModelSettingsChangeSchema = z.discriminatedUnion('kind', [
+    z.object({
+        kind: z.literal('order'),
+        expected: z.array(z.tuple([z.string(), z.string(), z.string(), z.string()])),
+        permutation: z.array(z.number().int().nonnegative())
+    }),
+    z.object({
+        kind: z.literal('preference'),
+        alias: z.string().min(1),
+        useAsDefault: z.boolean(),
+        reasoningEffort: z.enum(REASONING_EFFORT_VALUES).optional()
+    })
+]);
+
+export async function saveModelSettings(
+    input: unknown,
+    options: SettingsRuntimeOptions
+): Promise<SettingsApplicationResult> {
+    const parsed = ModelSettingsChangeSchema.safeParse(input);
+    if (!parsed.success) return { status: 'error', message: 'invalid model settings update' };
+    const change = parsed.data;
+    const setting = Setting.getInstance();
+    const data = setting.getData();
+    try {
+        // 读当前配置与局部提交之间不能 await，避免其他入口在这段时间更新配置。
+        if (change.kind === 'order') {
+            const next = applyModelOrder(data.models, data.providers, change);
+            if (!next) return { status: 'error', message: 'model order conflict' };
+            if (next.every((model, index) => model === data.models[index])) {
+                return { status: 'ok', data, sideEffectFailures: [] };
+            }
+            setting.updateAndSave((draft) => {
+                draft.models = next;
+            });
+        } else {
+            const index = data.models.findIndex((model) => model.alias === change.alias);
+            const model =
+                index < 0 ? data.builtin_models.find((item) => item.alias === change.alias) : data.models[index];
+            if (!model || !isChatModel(model)) return { status: 'error', message: 'chat model not found' };
+            if (change.useAsDefault && !setting.isDefaultModelReferenceValid(change.alias, 'chat')) {
+                return { status: 'error', message: 'invalid default chat model reference' };
+            }
+            const effortChanged =
+                index >= 0 && change.reasoningEffort !== undefined && model.reasoning_effort !== change.reasoningEffort;
+            const defaultChanged = change.useAsDefault && data.default_model !== change.alias;
+            if (!effortChanged && !defaultChanged) return { status: 'ok', data, sideEffectFailures: [] };
+            setting.updateAndSave((draft) => {
+                if (defaultChanged) draft.default_model = change.alias;
+                const draftModel = draft.models[index];
+                if (effortChanged && isChatModel(draftModel)) draftModel.reasoning_effort = change.reasoningEffort!;
+            });
+        }
+    } catch (error) {
+        return { status: 'error', message: toErrorMessage(error) };
+    }
+    const sideEffectFailures = await runSettingSideEffects(modelSettingsSideEffects(options), (label, message) =>
+        logger.warn(`[setting] ${label} failed after save: ${message}`)
+    );
+    return { status: 'ok', data: setting.getData(), sideEffectFailures };
+}
+
 export type QuickPassConfigurationResult =
     { status: 'ok'; data: ReturnType<typeof QuickPassHelper.importConfig> } | { status: 'error'; message: string };
 
@@ -141,4 +211,61 @@ export async function importQuickPassConfiguration(
     } catch (error) {
         return { status: 'error', message: toErrorMessage(error) };
     }
+}
+
+const AgentMigrationCompletionSchema = z.object({
+    skills: z.boolean().optional().default(false)
+});
+
+/** Worker 回执超时：Worker 单线程，回执丢失时不能把已成功的迁移和前端弹窗一起挂住。 */
+const SKILL_WORKER_REFRESH_TIMEOUT_MS = 10_000;
+
+/**
+ * 外部智能体数据迁移完成后的设置侧收尾接口。
+ * 迁移模块只负责导入数据落盘，不保存设置或依赖运行时应用；前端在迁移完成后调用本接口，
+ * 由设置侧统一触发技能注册表在 main / worker / AI 缓存中的刷新。数据已落盘，刷新异常或
+ * Worker 超时只记日志，不把已成功的导入误报为失败。
+ */
+export async function completeAgentMigration(
+    input: unknown
+): Promise<{ status: 'ok' } | { status: 'error'; message: string }> {
+    const parsed = AgentMigrationCompletionSchema.safeParse(input ?? {});
+    if (!parsed.success) return { status: 'error', message: 'invalid migration completion payload' };
+    if (parsed.data.skills && !getFeatureManager().isApplicationDisabled('skillmgr')) {
+        const app = ApplicationRegistry.getApplication('skillmgr') as
+            { refresh?: () => unknown; sendEventToSubscribers?: (event: string) => unknown } | undefined;
+        if (app && typeof app.refresh === 'function') {
+            try {
+                await app.refresh();
+                app.sendEventToSubscribers?.('skillsChanged');
+            } catch (error) {
+                logger.warn(`[setting] failed to refresh skillmgr after migration: ${toErrorMessage(error)}`);
+            }
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+                const timeout = new Promise<undefined>((resolve) => {
+                    timer = setTimeout(() => resolve(undefined), SKILL_WORKER_REFRESH_TIMEOUT_MS);
+                    timer.unref?.();
+                });
+                const workerResult = await Promise.race([
+                    ApplicationRegistry.callWorker('skillmgr', 'refresh'),
+                    timeout
+                ]);
+                if (workerResult?.status !== 'ok') {
+                    logger.warn(
+                        `[setting] failed to refresh worker skills after migration: ${
+                            workerResult
+                                ? (workerResult.message ?? 'unknown')
+                                : `no reply in ${SKILL_WORKER_REFRESH_TIMEOUT_MS}ms`
+                        }`
+                    );
+                }
+            } catch (error) {
+                logger.warn(`[setting] failed to refresh worker skills after migration: ${toErrorMessage(error)}`);
+            } finally {
+                clearTimeout(timer);
+            }
+        }
+    }
+    return { status: 'ok' };
 }

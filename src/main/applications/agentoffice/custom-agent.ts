@@ -19,6 +19,7 @@ import { getLocalISODate } from '../../utils/date.js';
 import { formatEnvironmentSection, getTaskExecutionHost } from '../../aikernel/agents/environment.js';
 import { listExecutionNodes } from '../../aikernel/security/harness.js';
 import { logger } from '../../utils/logger.js';
+import { parseJsonChunkedAsync } from '../../utils/json-chunked-parse.js';
 import { Skill, SkillRegistry, type SkillProvider } from '../../aikernel/skill.js';
 import { getSkillsSection } from '../../aikernel/agents/main/agent.js';
 import { t } from './locale/index.js';
@@ -158,7 +159,7 @@ export class CustomAgent extends AgentDecl {
         if (fs.existsSync(agentJsonPath)) {
             try {
                 const raw = await fs.promises.readFile(agentJsonPath, 'utf-8');
-                meta = CustomAgentMetaSchema.parse(JSON.parse(raw));
+                meta = CustomAgentMetaSchema.parse(await parseJsonChunkedAsync(raw));
             } catch (err) {
                 throw new Error(
                     t('agentoffice.error.customAgentManifestInvalid', {
@@ -188,7 +189,7 @@ export class CustomAgent extends AgentDecl {
         const mcpJsonPath = path.join(resolvedDir, 'mcp.json');
         if (fs.existsSync(mcpJsonPath)) {
             try {
-                mcpConfig = JSON.parse(await fs.promises.readFile(mcpJsonPath, 'utf-8'));
+                mcpConfig = await parseJsonChunkedAsync(await fs.promises.readFile(mcpJsonPath, 'utf-8'));
             } catch (err) {
                 logger.warn(`CustomAgent: failed to parse mcp.json, skipping MCP: ${err}`);
             }

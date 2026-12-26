@@ -10,20 +10,17 @@
  */
 
 export type TaskTransferStage =
-    | 'readImportFile'
-    | 'prepareTasks'
-    | 'flushPending'
-    | 'taskDirectory'
-    | 'serializeTask'
-    | 'writeTask'
-    | 'writeIndex';
+    'readImportFile' | 'prepareTasks' | 'flushPending' | 'taskDirectory' | 'serializeTask' | 'writeTask' | 'writeIndex';
 
 // These codes are protocol values; the GUI translates them at the presentation boundary.
 export type TaskTransferErrorCode =
+    | 'duplicateSource'
+    | 'missingPage'
     | 'invalidBundle'
     | 'invalidTask'
     | 'unsupportedVersion'
     | 'corruptArchive'
+    | 'zstdUnsupported'
     | 'taskExceedsRuntimeCapacity'
     | 'writeFailed'
     | 'expired'

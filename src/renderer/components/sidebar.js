@@ -25,6 +25,7 @@ import { showFeedbackModal } from './feedbackModal.ts';
 import { showContextUsageModal } from './contextUsageModal.ts';
 import { displayTaskName, createRendererTranslator, onLocalePacksChanged, resolveRendererLocale } from '../locale.ts';
 import { formatSidebarTaskDate, measureTimeColumnWidth, usableIntlLocale } from '../sidebarTimeColumn.js';
+import { automationTaskIds } from '../../common/automation.js';
 import { busyTaskRoots, isTaskTreeBusy, resolveRootTaskId, taskParentMap } from '../../common/utils/taskRoot.js';
 import { escapeHtml } from '../../common/utils/escape.js';
 import { CHEVRON_RIGHT_SVG } from '../../common/ui-icons.js';
@@ -36,9 +37,8 @@ import {
     buildSidebarTaskGroups,
     countGroupRunningTasks,
     countGroupUnreadTasks,
-    countSidebarVisibleRootTasks,
     getTaskActivityTimestamp,
-    getSidebarRecentRootTasks,
+    selectVisibleRootTasks,
     getSidebarRunningTasks,
     getSidebarTaskStatus,
     normalizeWorkspace
@@ -153,6 +153,13 @@ const FEEDBACK_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none
 const THEME_ICON_MAP = { light: THEME_SUN_SVG, dark: THEME_MOON_SVG, system: THEME_CONTRAST_SVG };
 const AUTOMATION_NAV_ICON =
     '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 1.8"/></svg>';
+// 「标为已读」图标：信封右下角让位给对勾，比 fa-check-double 更贴近“已读”语义。
+const MARK_READ_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M20.5 12V6.5A2.5 2.5 0 0 0 18 4H6a2.5 2.5 0 0 0-2.5 2.5v11A2.5 2.5 0 0 0 6 20h7"/>
+    <path d="m3.5 7.2 8 5.3a1.8 1.8 0 0 0 2 0l7.5-5.3"/>
+    <path d="m14.5 17.4 2.2 2.2 4.6-5"/>
+</svg>`;
 const APPS_NAV_ICON = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
     stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <rect x="3" y="3" width="7" height="7" rx="3.5"/><rect x="14" y="3" width="7" height="7" rx="3.5"/>
@@ -388,10 +395,13 @@ class SideBar extends HTMLElement {
         // 先建立订阅再获取列表，避免 getTaskList 返回与订阅建立之间的竞态窗口
         // 导致期间创建的任务更新被永久丢弃
         this.setUpEventListeners();
+        window.permissionAPI?.onPermissionDismiss(this._onPermissionDismiss);
+        window.permissionAPI?.onPermissionRequest(this._onPermissionRequest);
         window.taskManagerAPI.getTaskList().then((taskList) => {
-            this.taskList = taskList;
+            this._acceptTasks(taskList);
             this.reloadTaskList();
             this.subscribeToUnreadCounts();
+            this.subscribeToAutomation();
         });
 
         document.addEventListener('task-waiting-state', (e) => {
@@ -496,6 +506,10 @@ class SideBar extends HTMLElement {
             clearInterval(this._browserActivePruneTimer);
             this._browserActivePruneTimer = null;
         }
+        this._automationUnsubscribe?.();
+        window.permissionAPI?.offPermissionRequest(this._onPermissionRequest);
+        window.permissionAPI?.offPermissionDismiss(this._onPermissionDismiss);
+        this._pendingPermissions.clear();
         if (this.unreadCountsUnsubscribe) {
             this.unreadCountsUnsubscribe();
         }
@@ -650,7 +664,7 @@ class SideBar extends HTMLElement {
             themedVariant ||
             this._appearance?.appLogoUrl ||
             (isDark ? './images/icon_round_dark.png' : './images/icon_round.png');
-        for (const icon of this.querySelectorAll('#sidebar-icon, #sidebar-icon-collapsed')) {
+        for (const icon of document.querySelectorAll('#sidebar-icon, #sidebar-icon-collapsed')) {
             icon.hidden = hideLogo;
             if (hideLogo) icon.removeAttribute('src');
             else icon.src = logoSrc;
@@ -679,6 +693,18 @@ class SideBar extends HTMLElement {
         btn.setAttribute('aria-label', label);
     }
 
+    _acceptTasks(tasks) {
+        const previous = this._automationTasks;
+        const ids = (this._automationTasks = automationTaskIds(tasks));
+        if (this._pendingPermissions.size) this._renderAutomationCount();
+        this.taskList = tasks.filter((task) => !ids.has(task.task_id));
+        for (const id of previous ?? []) if (!ids.has(id)) window.globalControlAPI?.removeTaskViewCache?.(id, true);
+    }
+
+    isAutomationTask(id) {
+        return this._automationTasks?.has(id);
+    }
+
     setUpEventListeners() {
         // 刷新调度（RAF 防抖 + setTimeout 兜底 + 隐藏期待刷新标记）抽到独立模块，便于单测
         this._refreshScheduler = new TaskListRefreshScheduler({
@@ -689,7 +715,7 @@ class SideBar extends HTMLElement {
         window.taskManagerAPI
             .subscribeTaskListUpdate((taskList) => {
                 const previousTasks = this.taskList;
-                this.taskList = taskList;
+                this._acceptTasks(taskList);
                 const aliveIds = new Set(taskList.map((task) => task.task_id));
                 for (const task of previousTasks) {
                     if (!aliveIds.has(task.task_id)) window.globalControlAPI?.removeTaskViewCache?.(task.task_id, true);
@@ -722,9 +748,12 @@ class SideBar extends HTMLElement {
             window.globalControlAPI.openHomePage();
             this._updateTaskHighlight(null);
         });
-        this.querySelectorAll('#open-automation-btn, #sb-collapsed-automation').forEach((button) => {
-            button.addEventListener('click', () => window.globalControlAPI.openApplication('todomgr'));
-        });
+        const openAutomation = () => {
+            const automationTaskId = this._pendingAutomationTask();
+            if (automationTaskId) window.globalControlAPI.openApplication('todomgr', { automationTaskId });
+            else window.globalControlAPI.openApplication('todomgr');
+        };
+        for (const el of document.querySelectorAll('.sb-automation-count')) el.parentElement.onclick = openAutomation;
 
         this.querySelector('#open-task-search-btn').addEventListener('click', () => {
             if (!this._taskSearchDialog) {
@@ -906,7 +935,7 @@ class SideBar extends HTMLElement {
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 4.5 4.5"/></svg>
                     <span data-sidebar-label="search">${this._t('renderer.sidebar.search')}</span>
                 </button>
-                <button
+                <div class="sb-automation"><button
                     id="open-automation-btn"
                     class="sb-nav-btn"
                     type="button"
@@ -915,7 +944,8 @@ class SideBar extends HTMLElement {
                 >
                     ${AUTOMATION_NAV_ICON}
                     <span data-sidebar-label="automations">${this._t('renderer.sidebar.automations')}</span>
-                </button>
+                <span class="sb-automation-count"></span></button>
+                <button type="button" class="sb-automation-read" hidden>${MARK_READ_ICON}<span class="sb-automation-read-label"></span></button></div>
                 <button
                     id="open-apps-btn"
                     class="sb-nav-btn"
@@ -955,8 +985,9 @@ class SideBar extends HTMLElement {
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M8 11h.01M12 11h.01M16 11h.01"/></svg>
                     <span class="sb-chat-badge"></span>
                 </button>
-                <button id="sb-collapsed-automation" class="sb-collapsed-btn" type="button" title="${this._t('renderer.sidebar.automations')}" data-sidebar-app="todomgr">
+                <button id="sb-collapsed-automation" class="sb-collapsed-btn sb-automation" type="button" title="${this._t('renderer.sidebar.automations')}" data-sidebar-app="todomgr">
                     ${AUTOMATION_NAV_ICON}
+                    <span class="sb-automation-count"></span>
                 </button>
                 <button id="sb-collapsed-apps" class="sb-collapsed-btn" type="button" title="${this._t('renderer.sidebar.more')}"
                     aria-controls="app-popover" aria-expanded="false">
@@ -1130,7 +1161,7 @@ class SideBar extends HTMLElement {
 
     /** 取最近更新的可见根任务（按 updated_at 降序，最多 limit 个；子任务并入父任务，不单独出现） */
     _getRecentTasks(limit) {
-        return getSidebarRecentRootTasks(this.taskList, limit, this._archivedTaskIds);
+        return selectVisibleRootTasks(this.taskList, this._archivedTaskIds).slice(0, limit);
     }
 
     /**
@@ -1237,20 +1268,18 @@ class SideBar extends HTMLElement {
         // 运行中任务置顶：它们可能因长时间未更新而落到最近 10 条之外，
         // 收起态没有其它入口，菜单必须保证能直接跳到正在跑的任务。
         // 运行中任务有多少显示多少、不截断；最近任务只在有余量时补足到 10 条。
-        // 多取 running.length 条是为了抵消「最近任务里本身也含运行中任务」被过滤掉的空位。
         const running = getSidebarRunningTasks(this.taskList, new Date(), this._archivedTaskIds)
             .filter((item) => !item.recentlyCompleted)
             .map((item) => item.task);
         const runningIds = new Set(running.map((task) => task.task_id));
         const recentSlots = Math.max(0, RECENT_TASKS_MENU_LIMIT - running.length);
+        const roots = this._getRecentTasks();
         const recentTasks = [
             ...running,
-            ...this._getRecentTasks(RECENT_TASKS_MENU_LIMIT + running.length)
-                .filter((task) => !runningIds.has(task.task_id))
-                .slice(0, recentSlots)
+            ...roots.filter((task) => !runningIds.has(task.task_id)).slice(0, recentSlots)
         ];
         // 与菜单列表口径一致：仅根任务（子任务不单独出现）、排除自动化（internal）任务、排除已归档任务
-        const hasMore = countSidebarVisibleRootTasks(this.taskList, this._archivedTaskIds) > recentTasks.length;
+        const hasMore = roots.length > recentTasks.length;
 
         if (recentTasks.length === 0) {
             menu.innerHTML = `<div class="ctx-empty">${this._t('renderer.sidebar.noTasks')}</div>`;
@@ -1415,6 +1444,7 @@ class SideBar extends HTMLElement {
             const text = button.querySelector('[data-sidebar-label]');
             if (text) text.textContent = label;
         }
+        this._renderAutomationCount();
         const collapsedLabels = {
             'sb-collapsed-logo': 'renderer.sidebar.expand',
             'sb-collapsed-chat': 'renderer.sidebar.chat',
@@ -1559,6 +1589,92 @@ class SideBar extends HTMLElement {
             badge.classList.add('visible');
         } else {
             badge.classList.remove('visible');
+        }
+    }
+
+    // 权限请求会重播，也可能早于任务列表到达。只保留定位所需的信息。
+    _pendingPermissions = new Map();
+    _onPermissionRequest = (id, { taskId, expiresAt }) => {
+        if (!taskId || this._pendingPermissions.has(id)) return;
+        this._pendingPermissions.set(id, { taskId, expiresAt });
+        this._renderAutomationCount();
+    };
+    _onPermissionDismiss = (id) => {
+        if (this._pendingPermissions.delete(id)) this._renderAutomationCount();
+    };
+
+    _pendingAutomationTask() {
+        for (const { taskId, expiresAt } of this._pendingPermissions.values()) {
+            if (this.isAutomationTask(taskId) && (!expiresAt || expiresAt > Date.now())) return taskId;
+        }
+    }
+
+    async subscribeToAutomation() {
+        const api = window.applicationRegistryAPI;
+        if (!api?.callMainWorld) return;
+        const refresh = async () => {
+            const request = (this._countRequest = {});
+            try {
+                const unread = await api.callMainWorld('todomgr', 'getUnreadRuns');
+                if (request !== this._countRequest || !Array.isArray(unread)) return;
+                this._unreadRuns = unread;
+                this._renderAutomationCount();
+            } catch (error) {
+                console.warn('Automation count unavailable', error);
+            }
+        };
+        for (const button of document.querySelectorAll('.sb-automation-read')) {
+            button.onclick = () => this._markAutomationRead(this._unreadRuns, true);
+        }
+        this._automationUnsubscribe = await api.subscribeEvent?.('todomgr', 'scheduledRunsUpdated', refresh);
+        if (!this.isConnected) return this._automationUnsubscribe?.();
+        await refresh();
+    }
+
+    async _markAutomationRead(targets, read) {
+        if (!targets?.length) return;
+        const source = escapeHtml(this._t('renderer.sidebar.automations'));
+        try {
+            const changed = await window.applicationRegistryAPI.callMainWorld(
+                'todomgr',
+                'setScheduledRead',
+                targets,
+                read
+            );
+            if (!read || !changed.length) return;
+            const title = escapeHtml(this._t('renderer.automation.marked', { count: changed.length }));
+            document.querySelector('notification-panel')?.onNotificationReceived('info', source, title, '', {
+                label: this._t('renderer.filemgr.selection.undo'),
+                onClick: () => this._markAutomationRead(changed, false)
+            });
+        } catch {
+            window.notificationAPI?.sendNotification(
+                'error',
+                source,
+                escapeHtml(this._t('renderer.automation.readError')),
+                ''
+            );
+        }
+    }
+
+    _renderAutomationCount() {
+        const count = this._unreadRuns?.length || 0;
+        const pending = Boolean(this._pendingAutomationTask());
+        const unread = count ? this._t('renderer.sidebar.groupUnreadCount', { count }) : '';
+        const label = pending ? this._t('renderer.sidebar.automationPending') : unread;
+        for (const clear of document.querySelectorAll('.sb-automation-read')) {
+            clear.hidden = pending || !count;
+            // 文案与提示统一成动作式（与可见文字同一个 key），避免一处状态一处动作
+            clear.title = this._t('renderer.sidebar.markRead');
+            clear.setAttribute('aria-label', clear.title);
+            const label = clear.querySelector('.sb-automation-read-label');
+            if (label) label.textContent = this._t('renderer.sidebar.markRead');
+        }
+        for (const el of document.querySelectorAll('.sb-automation-count')) {
+            const button = el.parentElement;
+            button.setAttribute('aria-label', this._t('renderer.sidebar.automations') + label);
+            el.classList.toggle('pending', pending);
+            el.textContent = button.classList.contains('sb-collapsed-btn') ? (pending ? '!' : count || '') : label;
         }
     }
 

@@ -87,15 +87,17 @@ describe('agent-input send shortcut', () => {
         };
     });
 
-    function setupInput() {
+    function setupInput(compact = false) {
         const input = document.createElement('agent-input') as HTMLElement & {
             render: () => void;
+            setStopMode: (showStop: boolean) => void;
             ctrlEnterSend: boolean;
             updatePlaceholder: () => void;
             applySendShortcutSetting: (data: unknown) => void;
             getUnsupportedFilePaths: () => Promise<string[]>;
             _parseSlashCommandInput: (msg: string) => unknown;
         };
+        input.toggleAttribute('compact', compact);
         input.render();
         const textarea = input.querySelector('#agent-input-textarea') as HTMLTextAreaElement;
         // linkedom 的 textarea 未实现 setRangeText，用插入模拟替代
@@ -277,18 +279,33 @@ describe('agent-input send shortcut', () => {
         expect(html).not.toContain('agent-input-ph-key');
     });
 
-    test('运行中队列提示回退为简单文案（无键位组合与图标）', () => {
-        const { input } = setupInput();
-        (input as any).isRunning = true;
+    test.each([true, false])('运行时沿用顶部提示，结束后仅精简对话把提示高度还给编辑区 (compact=%s)', (compact) => {
+        const { input, textarea } = setupInput(compact);
+        document.createElement('task-view').append(input);
         (input as any).followUpBehavior = 'steer';
-        input.updateInputState();
+        Object.defineProperty(textarea, 'scrollHeight', { value: 56 });
+        input.setStopMode(true);
         const hint = input.querySelector('#agent-input-queue-hint') as HTMLElement;
+        Object.defineProperty(hint, 'offsetHeight', { value: 49 });
+        expect(hint.previousElementSibling?.id).toBe('agent-input-image-previews');
+        expect(hint.style.visibility).not.toBe('hidden');
         expect(hint.style.display).not.toBe('none');
         const text = hint.querySelector('.agent-input-queue-hint-text') as HTMLElement;
         expect(text.textContent).toContain('队列');
         expect(text.textContent).not.toContain('Ctrl');
         expect(text.innerHTML).not.toContain('agent-input-ph-key');
         expect(text.innerHTML).not.toContain('{iconEnter}');
+        input.setStopMode(false);
+        if (compact) {
+            expect(hint.style.visibility).toBe('hidden');
+            expect(hint.style.marginBottom).toBe('-49px');
+            expect(textarea.style.height).toBe('105px');
+            input.setStopMode(true);
+            expect(hint.style.marginBottom).toBe('');
+            expect(textarea.style.height).toBe('56px');
+        } else {
+            expect(hint.style.display).toBe('none');
+        }
     });
 
     test('运行中 placeholder 与 tooltip 均为发送文案，不提示 Ctrl+Enter', () => {

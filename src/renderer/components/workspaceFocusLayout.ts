@@ -31,9 +31,7 @@ interface WorkspaceFocusLayoutControllerOptions {
     /** 面板当前允许的最大像素宽度；返回 null 表示容器尚未完成布局，不做限制。 */
     getMaxPanelWidth: () => number | null;
     shouldSuppressAnimation: () => boolean;
-    collapseNavigation: () => void;
-    isNavigationCollapsed: () => boolean;
-    expandNavigation: () => void;
+    setNavigationCollapsed: (mode: 'focus' | 'fullscreen', collapsed: boolean) => void;
     /**
      * 面板宽度过渡开始：参数是被约束后的目标宽度。
      * 宿主借此冻结聊天区与面板内容的排版宽度，避免过渡期间逐帧重排长对话历史。
@@ -55,8 +53,7 @@ const FOCUS_LAYOUT_TRANSITION = 'width 320ms cubic-bezier(0.4, 0, 0.2, 1)';
 export class WorkspaceFocusLayoutController {
     private _active = false;
     private _previousPanelWidth: string | null = null;
-    private _navigationWasCollapsed: boolean | null = null;
-    private _navigationWasCollapsedBeforeFullscreen: boolean | null = null;
+    private readonly _navigation = { focus: false, fullscreen: false };
     private _transitionTimer: number | null = null;
     private _transitionActive = false;
 
@@ -72,26 +69,12 @@ export class WorkspaceFocusLayoutController {
     };
 
     setPanelFullscreen(fullscreen: boolean): void {
-        if (fullscreen) {
-            if (this._navigationWasCollapsedBeforeFullscreen !== null) return;
-            this._navigationWasCollapsedBeforeFullscreen = this._options.isNavigationCollapsed();
-            if (!this._navigationWasCollapsedBeforeFullscreen) this._options.collapseNavigation();
-            return;
-        }
-
-        const wasCollapsed = this._navigationWasCollapsedBeforeFullscreen;
-        this._navigationWasCollapsedBeforeFullscreen = null;
-        if (wasCollapsed === null || wasCollapsed === this._options.isNavigationCollapsed()) return;
-        if (wasCollapsed) this._options.collapseNavigation();
-        else this._options.expandNavigation();
+        this._setNavigationCollapsed('fullscreen', fullscreen);
     }
 
     setActive(active: boolean, officeSplit = false): void {
         // Splitting releases only the right column. Restore navigation when the preview actually closes.
-        if (!active && !officeSplit) {
-            if (this._navigationWasCollapsed === false) this._options.expandNavigation();
-            this._navigationWasCollapsed = null;
-        }
+        if (!active && !officeSplit) this._setNavigationCollapsed('focus', false);
         if (active === this._active) return;
 
         const panel = this._options.getPanel();
@@ -102,10 +85,7 @@ export class WorkspaceFocusLayoutController {
             this._previousPanelWidth =
                 panel.style.width ||
                 (panel.offsetWidth > 0 ? `${panel.offsetWidth}px` : this._options.getDefaultPanelWidth());
-            if (this._navigationWasCollapsed === null) {
-                this._navigationWasCollapsed = this._options.isNavigationCollapsed();
-                this._options.collapseNavigation();
-            }
+            this._setNavigationCollapsed('focus', true);
             this._animatePanelWidth(panel, FOCUS_PANEL_WIDTH);
             return;
         }
@@ -133,7 +113,15 @@ export class WorkspaceFocusLayoutController {
     }
 
     dispose(): void {
+        this._setNavigationCollapsed('fullscreen', false);
+        this._setNavigationCollapsed('focus', false);
         this._finishTransition();
+    }
+
+    private _setNavigationCollapsed(mode: 'focus' | 'fullscreen', collapsed: boolean): void {
+        if (this._navigation[mode] === collapsed) return;
+        this._navigation[mode] = collapsed;
+        this._options.setNavigationCollapsed(mode, collapsed);
     }
 
     /** 结束本次过渡（含被提前打断的情况）并通知宿主恢复被冻结的宽度；没开始过过渡时是 no-op。 */

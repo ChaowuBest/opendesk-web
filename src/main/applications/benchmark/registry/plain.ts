@@ -30,6 +30,7 @@ import { randomUUID } from 'node:crypto';
 import { t } from '../locale/index.js';
 import { BenchmarkDataError, type BenchmarkSummary } from '../common.js';
 import { parseCatalogDocument } from '../catalog.js';
+import { parseJsonChunkedAsync } from '../../../utils/json-chunked-parse.js';
 import { toErrorMessage } from '../../../../common/utils/error.js';
 import { logger } from '../../../utils/logger.js';
 import type { BaseBenchmarkRegistry, BenchmarkRegistryDisplayName } from './base.js';
@@ -194,7 +195,7 @@ export class PlainBenchmarkRegistry implements BaseBenchmarkRegistry {
         if (!this.cacheFile) return null;
         try {
             const stat = await fs.promises.stat(this.cacheFile);
-            const raw = JSON.parse(await fs.promises.readFile(this.cacheFile, 'utf8'));
+            const raw = await parseJsonChunkedAsync(await fs.promises.readFile(this.cacheFile, 'utf8'));
             // 缓存存的是清单原文，相对下载地址仍以（远端）清单地址为基准解析
             return {
                 entries: parseCatalogDocument(raw, this.cacheFile, {
@@ -232,7 +233,7 @@ export class PlainBenchmarkRegistry implements BaseBenchmarkRegistry {
 async function readLocalCatalog(localPath: string): Promise<BenchmarkSummary[]> {
     let raw: unknown;
     try {
-        raw = JSON.parse(await fs.promises.readFile(localPath, 'utf8'));
+        raw = await parseJsonChunkedAsync(await fs.promises.readFile(localPath, 'utf8'));
     } catch (error) {
         throw new BenchmarkDataError(
             t('error.catalogFileReadFailed', { path: localPath, message: toErrorMessage(error) })

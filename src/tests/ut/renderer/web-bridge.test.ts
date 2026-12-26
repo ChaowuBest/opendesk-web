@@ -250,6 +250,12 @@ describe('web renderer bridge', () => {
                         data: args[0],
                         sideEffectFailures: [{ label: 'worker', message: 'warn' }]
                     };
+                case 'setting:updateModelSettings':
+                    return {
+                        status: 'ok',
+                        data: { default_model: (args[0] as { alias: string }).alias },
+                        sideEffectFailures: []
+                    };
                 case 'taskManager:subscribeTaskUpdate':
                     return { status: 'ok', data: 'sub-1' };
                 case 'taskManager:subscribeTaskListUpdate':
@@ -278,6 +284,9 @@ describe('web renderer bridge', () => {
             sideEffectFailures: [{ label: 'worker', message: 'warn' }]
         });
 
+        await expect(
+            bridge.settingAPI.updateModelSettings({ kind: 'preference', alias: 'updated', useAsDefault: true })
+        ).resolves.toMatchObject({ data: { default_model: 'updated' }, sideEffectFailures: [] });
         const settingListener = jest.fn();
         const unsubSetting = bridge.settingAPI.onSettingChanged(settingListener);
         channel.emitEvent('setting:changed', { default_model: 'updated' });

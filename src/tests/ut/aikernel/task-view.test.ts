@@ -908,4 +908,81 @@ describe('TaskView 归档', () => {
         );
         expect(view.archivedTasks).toEqual(['root']);
     });
+
+    test('工作空间默认模式落盘并在重新加载后读回', async () => {
+        const view = new TaskView();
+        view.load();
+        expect(view.getWorkspaceDefaultMode('/workspace/a')).toBeUndefined();
+        expect(view.getProject('/workspace/a')).toBeUndefined();
+        await expect(view.setWorkspaceDefaultMode('/workspace/a/', 'plan')).resolves.toBe(true);
+
+        // 反斜杠与尾部斜杠归一化到同一个键
+        expect(view.getWorkspaceDefaultMode('\\workspace\\a\\')).toBe('plan');
+        expect(view.getProject('/workspace/a')).toEqual({ default_mode: 'plan' });
+        expect(readViewFile(taskDirectory)).toEqual({
+            favorited_tasks: [],
+            projects: { '/workspace/a': { default_mode: 'plan' } }
+        });
+
+        const reloaded = new TaskView();
+        expect(reloaded.load()).toBe(true);
+        expect(reloaded.getWorkspaceDefaultMode('/workspace/a')).toBe('plan');
+        expect(reloaded.getWorkspaceDefaultMode('/workspace/b')).toBeUndefined();
+    });
+
+    test('工作空间默认模式与其他视图偏好互相保留', async () => {
+        const view = new TaskView();
+        view.load();
+        await view.setWorkspaceDefaultMode('/workspace/a', 'plan');
+        await view.saveDefaultView('workspace');
+        await view.toggleFavorite('task-a');
+        await view.setWorkspaceDefaultMode('/workspace/b', 'readonly');
+
+        const reloaded = new TaskView();
+        reloaded.load();
+        expect(reloaded.getWorkspaceDefaultMode('/workspace/a')).toBe('plan');
+        expect(reloaded.getWorkspaceDefaultMode('/workspace/b')).toBe('readonly');
+        expect(reloaded.defaultView).toBe('workspace');
+        expect(reloaded.favoritedTasks).toEqual(['task-a']);
+    });
+
+    test('工作空间默认模式结构损坏时保护原文件并标记不可用', async () => {
+        writeViewFile(taskDirectory, JSON.stringify({ favorited_tasks: [], projects: { '/workspace/a': 1 } }));
+        const view = new TaskView();
+        expect(() => view.load()).not.toThrow();
+        expect(view.isAvailable).toBe(false);
+        expect(view.getWorkspaceDefaultMode('/workspace/a')).toBeUndefined();
+        await expect(view.setWorkspaceDefaultMode('/workspace/a', 'plan')).resolves.toBe(false);
+        expect(readViewFile(taskDirectory)).toEqual({ favorited_tasks: [], projects: { '/workspace/a': 1 } });
+    });
+
+    test('项目元数据里非字符串的默认模式视为结构损坏', () => {
+        writeViewFile(
+            taskDirectory,
+            JSON.stringify({ favorited_tasks: [], projects: { '/workspace/a': { default_mode: 1 } } })
+        );
+        const view = new TaskView();
+        expect(() => view.load()).not.toThrow();
+        expect(view.isAvailable).toBe(false);
+    });
+
+    test('项目元数据中的扩展字段在加载后原样保留', () => {
+        writeViewFile(
+            taskDirectory,
+            JSON.stringify({
+                favorited_tasks: [],
+                projects: {
+                    '/workspace/a': { default_mode: 'plan', name: 'Demo' },
+                    '/workspace/b': { name: 'OnlyFutureField' }
+                }
+            })
+        );
+        const view = new TaskView();
+        expect(view.load()).toBe(true);
+        // 按已知字段重建会把 Project 的扩展字段抹掉，这里必须整体保留
+        expect(view.getProject('/workspace/a')).toEqual({ default_mode: 'plan', name: 'Demo' });
+        // 只有扩展字段、没有 default_mode 的条目同样保留，且不提供默认模式
+        expect(view.getProject('/workspace/b')).toEqual({ name: 'OnlyFutureField' });
+        expect(view.getWorkspaceDefaultMode('/workspace/b')).toBeUndefined();
+    });
 });

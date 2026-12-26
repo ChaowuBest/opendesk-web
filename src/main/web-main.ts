@@ -383,7 +383,8 @@ export async function startWebApplication(options: WebMainOptions = {}): Promise
                 corsOrigins: options.corsOrigins
             });
             disposeCoreHandlers = webHandlersModule.registerWebHandlers(server.channel, {
-                getPermissionPromptProvider: () => resolvedPermissionPromptProvider
+                getPermissionPromptProvider: () => resolvedPermissionPromptProvider,
+                getWorkspace: () => platform.getEffectiveWorkspace()
             });
         }
         await options.registerHandlers?.(server.channel);

@@ -27,6 +27,12 @@ import { CAPSULE_API_KEY, CAPSULE_SERVE_PORT, type CapsuleInstalledModel } from 
 
 export const MODELCAPSULE_PROVIDER_ID = 'modelcapsule';
 
+/** 实验性应用开关（debug.experimental_features.applications.modelcapsule，缺省关闭） */
+export function isModelCapsuleExperimentalEnabled(): boolean {
+    const experimental = Setting.getInstance().getData().debug?.experimental_features;
+    return experimental?.applications?.[MODELCAPSULE_PROVIDER_ID] === true;
+}
+
 export type CapsuleModelKind = 'chat' | 'embedding';
 
 /** capsule 模型类型 → 设置里的模型类型；非对话/嵌入类型不作为模型注册 */
@@ -133,12 +139,17 @@ function ensureCapsuleProviderApiKey(): void {
     });
 }
 
-/** 注册本地模型供应商（幂等）：仅建立 provider 与设置同步入口，模型由同步流程填入 */
-export function registerModelCapsuleProvider(): void {
+/**
+ * 注册本地模型供应商（幂等）：仅建立 provider 与设置同步入口，模型由同步流程填入。
+ * 实验性功能关闭时拒绝注册并返回 false：关闭开关时仍在途的模型同步流程不会把供应商复活。
+ */
+export function registerModelCapsuleProvider(): boolean {
+    if (!isModelCapsuleExperimentalEnabled()) return false;
     if (!modelAuthRegistry.get(MODELCAPSULE_PROVIDER_ID)) {
         providerDispose = modelAuthRegistry.registerApplication(MODELCAPSULE_PROVIDER_ID, createLocalModelProvider());
     }
     ensureCapsuleProviderApiKey();
+    return true;
 }
 
 export function unregisterModelCapsuleProvider(): void {
@@ -158,9 +169,7 @@ export function clearModelCapsuleProviderSettings(): void {
 
 /** 按已安装模型列表更新模型设置（安装/卸载/首次启动后调用） */
 export function syncModelCapsuleProvider(installed: readonly CapsuleInstalledModel[]): void {
-    if (!modelAuthRegistry.get(MODELCAPSULE_PROVIDER_ID)) {
-        registerModelCapsuleProvider();
-    }
+    if (!modelAuthRegistry.get(MODELCAPSULE_PROVIDER_ID) && !registerModelCapsuleProvider()) return;
     modelAuthRegistry.updateModels(MODELCAPSULE_PROVIDER_ID, installedModelsToPluginAuthModels(installed));
     ensureCapsuleProviderApiKey();
 }

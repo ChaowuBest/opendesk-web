@@ -20,6 +20,7 @@
  * 绝不阻塞内核的 chunk 分发路径。
  */
 
+import { getDeliveryTarget } from '../../aikernel/types/participant.js';
 import { logger } from '../../utils/logger.js';
 import { BaseTaskUpdateSubscriber, type TaskState, type TaskUpdateChunk } from '../../aikernel/states/tasks.js';
 import type { TaskUpdateRetryChunk } from '../../aikernel/task/types.js';
@@ -168,7 +169,7 @@ function normalizeErrorMessage(message: string): string {
 
 /** 只对已成功接收提示的会话限频，出口切换或发送期间被接管不沿用旧会话记录。 */
 function channelRecipientKey(task: TaskState): string | undefined {
-    const origin = task.origin;
-    if (origin?.type !== 'channel') return undefined;
+    const origin = getDeliveryTarget(task.origin);
+    if (!origin) return undefined;
     return JSON.stringify([origin.channel, origin.accountId, origin.recipientId]);
 }

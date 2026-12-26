@@ -5,7 +5,7 @@
  * You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
  * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
- * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
  * See the Mulan PSL v2 for more details.
  */
 
@@ -19,7 +19,7 @@ import { t } from '../../locale/index.js';
 export function registerTaskTransferHandlers(
     manager: TaskManagerState,
     getWindow: () => BrowserWindow | null,
-    transfer: typeof TaskTransfer
+    transfer: Pick<typeof TaskTransfer, 'exportTaskBundle' | 'importTaskEntries'>
 ): void {
     const service = createTaskTransferService({
         getManager: () => manager,
@@ -58,7 +58,5 @@ export function registerTaskTransferHandlers(
     handle('discardTaskImport');
     handle('importTaskBundle');
     handle('exportTaskBundle');
-    // 导入预览快照持有压缩包句柄与临时目录，进程退出时需要主动释放：
-    // 10 分钟过期定时器不会再触发，否则退出后会残留临时文件。
     app.once('will-quit', () => void service.dispose());
 }

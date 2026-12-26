@@ -1,8 +1,13 @@
 import { afterAll, beforeAll, describe, expect, jest, test } from '@jest/globals';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { setRuntimeLocale } from '../../../locale/index.js';
 import {
     customCommunityChannelCacheFile,
     loadCommunityCatalog,
+    pluginCommunityChannelCacheFile,
+    prunePluginCommunityChannelCaches,
     resetCommunityCatalogCache
 } from '../../../main/applications/inspiration/community.js';
 import {
@@ -252,5 +257,46 @@ describe('loadCommunityCatalog per-channel catalogs', () => {
         const base = unsafe.replaceAll('\\', '/').split('/').pop()!;
         expect(base).toMatch(/^[A-Za-z0-9._-]+-[0-9a-f]{8}\.json$/);
         expect(base).not.toBe('..');
+    });
+
+    test('prunes stale plugin channel caches while keeping active and user caches', () => {
+        const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'opendesk-inspiration-cache-'));
+        try {
+            const activePlugin = pluginCommunityChannelCacheFile(
+                directory,
+                'plugin:team:active',
+                'https://plugin.example.com/active.json'
+            );
+            const stalePlugin = pluginCommunityChannelCacheFile(
+                directory,
+                'plugin:team:stale',
+                'https://plugin.example.com/old.json'
+            );
+            const userChannel = customCommunityChannelCacheFile(
+                directory,
+                'channel-user',
+                'https://user.example.com/catalog.json'
+            );
+            // 用户自配渠道的 id 恰好是 64 位十六进制：不能因为形态相似被插件缓存清理误删
+            const hexUserChannel = customCommunityChannelCacheFile(
+                directory,
+                'c'.repeat(64),
+                'https://user.example.com/hex-catalog.json'
+            );
+            fs.mkdirSync(path.dirname(activePlugin), { recursive: true });
+            for (const file of [activePlugin, stalePlugin, userChannel, hexUserChannel]) {
+                fs.writeFileSync(file, '{}');
+            }
+
+            prunePluginCommunityChannelCaches(directory, [activePlugin]);
+
+            expect(fs.existsSync(activePlugin)).toBe(true);
+            expect(fs.existsSync(stalePlugin)).toBe(false);
+            // 用户渠道缓存不归插件清理逻辑管
+            expect(fs.existsSync(userChannel)).toBe(true);
+            expect(fs.existsSync(hexUserChannel)).toBe(true);
+        } finally {
+            fs.rmSync(directory, { recursive: true, force: true });
+        }
     });
 });

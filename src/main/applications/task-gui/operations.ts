@@ -16,6 +16,7 @@ import type { InteractiveToolset } from '../../aikernel/tool.js';
 import { HarnessContext } from '../../aikernel/security/harness.js';
 import { AgentRegistry } from '../../aikernel/agents/registry.js';
 import { UnsupportedAttachmentFileTypeError } from '../../aikernel/attachment-support.js';
+import type { TodoMgrApplication } from '../todomgr/app.js';
 import { ApplicationRegistry } from '../registry.js';
 import { getExecutionNode } from '../devicemgr/execution.js';
 import { applyTaskExecutionNode, normalizeExecutionNodeId } from '../devicemgr/task-execution.js';
@@ -32,7 +33,6 @@ export interface GuiCreateTaskOptions {
 }
 
 export interface GuiTaskHost {
-    currentModeId?: string | null;
     defaultExecutionNodeId?: string | null;
     /** 可选工作区覆盖：宿主不提供时沿用进程默认工作区（inspiration 场景任务需要落库到案例运行目录）。 */
     resolveWorkspace?(): string;
@@ -49,6 +49,7 @@ export interface GuiTaskMessage {
     selectedExecutionNodeId?: string | null;
     returnedInputId?: string;
     submissionId?: string;
+    automationRunId?: string;
 }
 
 export type GuiTaskError = { status: 'error'; message: string };
@@ -112,7 +113,9 @@ export function normalizeGuiCreateTaskOptions(raw: unknown): GuiCreateTaskOption
 
 /** GUI task creation owns business ordering; the host supplies interaction implementations only. */
 export async function createGuiTask(
-    manager: Pick<TaskManagerState, 'createTask' | 'publishTaskListUpdate'>,
+    manager: Pick<TaskManagerState, 'createTask' | 'publishTaskListUpdate'> & {
+        taskView?: { getWorkspaceDefaultMode(workspace: string): string | undefined };
+    },
     rawOptions: unknown,
     host: GuiTaskHost
 ): Promise<GuiTaskCreationResult> {
@@ -123,7 +126,9 @@ export async function createGuiTask(
 }
 
 async function initializeGuiTask(
-    manager: Pick<TaskManagerState, 'createTask' | 'publishTaskListUpdate'>,
+    manager: Pick<TaskManagerState, 'createTask' | 'publishTaskListUpdate'> & {
+        taskView?: { getWorkspaceDefaultMode(workspace: string): string | undefined };
+    },
     options: GuiCreateTaskOptions,
     host: GuiTaskHost
 ): Promise<GuiTaskCreationResult> {
@@ -139,7 +144,8 @@ async function initializeGuiTask(
     if (!options.creationId) task.idlePruneAllowed = false;
     const workspace = host.resolveWorkspace?.() ?? Setting.getInstance().getEffectiveWorkspace();
     const agent = AgentRegistry.getMainAgent();
-    const modeId = options.modeId || host.currentModeId;
+    // 工作空间已记录默认模式时跟随该模式；未记录（新工作空间）按 Agent 默认模式（标准模式）处理。
+    const modeId = options.modeId || manager.taskView?.getWorkspaceDefaultMode(workspace);
     const mode = agent.supportedModes().find((candidate) => candidate.id === modeId) ?? agent.getDefaultMode();
     try {
         task.harnessContext = await HarnessContext.createForMode(workspace, mode);
@@ -178,7 +184,8 @@ export async function submitGuiTaskMessage(
     details: GuiTaskMessage
 ): Promise<GuiTaskSubmissionResult> {
     const task = manager.getTask(taskId);
-    if (!task) return unavailableTaskSubmission();
+    if (!task || (task.origin?.type === 'automation' && task.task_status === 'waiting'))
+        return unavailableTaskSubmission();
     const submissionId = normalizeRequestId(details.submissionId);
     const submit = async (): Promise<GuiTaskSubmissionResult> => {
         await manager.refreshLazyTaskSystemPrompt(task);
@@ -222,9 +229,17 @@ export async function submitGuiTaskMessage(
         };
         if (details.returnedInputId !== undefined) submitOptions.returnedInputId = details.returnedInputId;
         let committed = false;
-        if (submissionId) {
+        const automation = task.origin?.type === 'automation';
+        const todo =
+            automation || task.internal
+                ? (ApplicationRegistry.getApplication('todomgr') as TodoMgrApplication | undefined)
+                : undefined;
+        const commitFollowUp = todo?.prepareFollowUp(task, details.automationRunId);
+        // 插队和重发可能没有提交 ID，消息已追加后仍须向队列确认接收。
+        if (submissionId || automation || commitFollowUp) {
             submitOptions.onUserMessageCommitted = () => {
                 committed = true;
+                void commitFollowUp?.().catch(logger.error);
             };
         }
         let result: Awaited<ReturnType<TaskState['submitUserMessage']>>;

@@ -615,3 +615,11 @@ test('不可见父任务的归档和置顶状态覆盖可见子任务及快捷�
     expect(countSidebarVisibleRootTasks(tasks, roots)).toBe(0);
     expect(getSidebarRunningTasks(tasks, now, roots)).toEqual([]);
 });
+
+test('最近、反馈与侧栏计数按执行归属排除追问和子树，同名普通会话不受影响', () => {
+    const ordinary = task('ordinary', '2026-01-02', { task_name: 'Report' });
+    const run = task('run', '2026-01-03', { task_name: 'Report', origin: { type: 'automation' } });
+    const child = task('child', '2026-01-04', { parent_id: 'run' });
+    expect(getSidebarRecentRootTasks([run, child, ordinary], 10)).toEqual([ordinary]);
+    expect(countSidebarVisibleRootTasks([run, child, ordinary])).toBe(1);
+});

@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '
 import { parseHTML } from 'linkedom';
 import { zhCn } from '../../../locale/zh-cn.js';
 import { enUs } from '../../../locale/en-us.js';
+import { ReasoningMessagePart } from '../../../main/aikernel/messages.js';
 
 const taskViewStyles = readFileSync(new URL('../../../renderer/styles/custom.css', import.meta.url), 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -2509,6 +2510,510 @@ describe('task-view GUI output modes', () => {
         expect(blocks[0].classList).toContain('reasoning-completed');
         expect(blocks[1].classList).toContain('reasoning-active');
         expect((blocks[1] as HTMLElement)._reasoningTimeInterval).not.toBeNull();
+    });
+
+    test('switching back to a running task view keeps reasoning card and status timers on original start time', async () => {
+        notifySettingChanged({
+            locale: 'zh-CN',
+            gui_config: { output_mode: 'minimal', gui_reason_display: 'inline' }
+        });
+        const startedAt = 1_700_000_000_000;
+        const messageId = 'message-switch-reasoning';
+        let now = startedAt;
+        const dateNow = jest.spyOn(Date, 'now').mockImplementation(() => now);
+
+        try {
+            const view = createView();
+            view.task_id = 'task-switch-reasoning';
+            view.innerHTML = '<div id="taskview-chat-history"></div>';
+            const history = view.querySelector('#taskview-chat-history') as HTMLElement;
+
+            // t0：思考开始，前端收到第一帧流式快照（serializeStreamingAssistantPart 形状）。
+            // minimal 默认折叠态展示底部「正在 深度思考」状态行。
+            expect(
+                view._renderAssistantProgress(
+                    {
+                        type: 'assistant',
+                        task_status: 'running',
+                        streaming: true,
+                        message_id: messageId,
+                        last_part_index: 0,
+                        last_part: {
+                            type: 'reasoning',
+                            contentLength: 6,
+                            elapsedSeconds: undefined,
+                            startedAt,
+                            text: '分析切换问题'
+                        }
+                    },
+                    history
+                )
+            ).toBe(true);
+            const initialStatus = view.querySelector('.od-running-status[data-reasoning-status-start]') as HTMLElement;
+            expect(initialStatus?.dataset.reasoningStatusStart).toBe(String(startedAt));
+            expect(initialStatus?.querySelector('.od-running-status-time')?.textContent?.trim()).toBe('(已思考 0 秒)');
+
+            // 用户展开运行详情查看思考块（reload 不会清空 _assistantRunningDetails）
+            view._assistantRunningDetails.set(messageId, true);
+
+            // 切到别的 taskview 30 秒后切回：openTask 触发 reload() 清空 parts 缓存并全量重建 DOM。
+            // getFullTask 快照中的 part 来自 toRenderJSON()（无 streaming 字段，带 startedAt）。
+            now = startedAt + 30_000;
+            (window.taskManagerAPI.getFullTask as jest.Mock).mockResolvedValue({
+                task_status: 'running',
+                chat_context: {
+                    messages: [
+                        {
+                            role: 'assistant',
+                            message_id: messageId,
+                            content: [
+                                {
+                                    type: 'reasoning',
+                                    rendered: '分析切换问题',
+                                    contentLength: 6,
+                                    elapsedSeconds: undefined,
+                                    startedAt
+                                }
+                            ]
+                        }
+                    ]
+                }
+            } as never);
+            (window.taskManagerAPI as any).getModelContextSize = jest.fn(async () => 1000000);
+            (window.taskManagerAPI as any).getTaskTodos = jest.fn(async () => []);
+
+            await view.reload();
+
+            // reload 首屏（尚未收到新流式帧）状态行就不应归零
+            const reloadedStatus = view.querySelector('.od-running-status[data-reasoning-status-start]') as HTMLElement;
+            expect(reloadedStatus?.dataset.reasoningStatusStart).toBe(String(startedAt));
+            expect(reloadedStatus?.querySelector('.od-running-status-time')?.textContent?.trim()).toBe(
+                '(已思考 30 秒)'
+            );
+
+            // 切回后紧接着到达的流式快照：思考块与底部状态行都必须延续原始起点
+            now = startedAt + 31_000;
+            expect(
+                view._renderAssistantProgress(
+                    {
+                        type: 'assistant',
+                        task_status: 'running',
+                        streaming: true,
+                        message_id: messageId,
+                        last_part_index: 0,
+                        last_part: {
+                            type: 'reasoning',
+                            contentLength: 6,
+                            elapsedSeconds: undefined,
+                            startedAt,
+                            text: '分析切换问题'
+                        }
+                    },
+                    history
+                )
+            ).toBe(true);
+
+            const block = view.querySelector('.reasoning-block-od.reasoning-active') as HTMLElement;
+            expect(block).not.toBeNull();
+            expect(block.dataset.reasoningStart).toBe(String(startedAt));
+            expect(block.querySelector('.reasoning-time')?.textContent).toContain('已思考 31 秒');
+
+            const status = view.querySelector('.od-running-status[data-reasoning-status-start]') as HTMLElement;
+            expect(status).not.toBeNull();
+            expect(status.dataset.reasoningStatusStart).toBe(String(startedAt));
+            expect(status.querySelector('.od-running-status-time')?.textContent?.trim()).toBe('(已思考 31 秒)');
+        } finally {
+            dateNow.mockRestore();
+        }
+    });
+
+    test('brand-new task view reload shows background-started reasoning elapsed time immediately', async () => {
+        notifySettingChanged({
+            locale: 'zh-CN',
+            gui_config: { output_mode: 'minimal', gui_reason_display: 'inline' }
+        });
+        const startedAt = 1_700_000_000_000;
+        const messageId = 'message-background-reasoning';
+        // 用户在别的 taskview 期间，该任务已在后台思考了 50 秒
+        const now = startedAt + 50_000;
+        const dateNow = jest.spyOn(Date, 'now').mockImplementation(() => now);
+
+        try {
+            const view = createView();
+            view.task_id = 'task-background-reasoning';
+            view.innerHTML = '<div id="taskview-chat-history"></div>';
+            (window.taskManagerAPI.getFullTask as jest.Mock).mockResolvedValue({
+                task_status: 'running',
+                chat_context: {
+                    messages: [
+                        {
+                            role: 'assistant',
+                            message_id: messageId,
+                            content: [
+                                {
+                                    type: 'reasoning',
+                                    rendered: '后台已经思考了一阵',
+                                    contentLength: 12,
+                                    elapsedSeconds: undefined,
+                                    startedAt
+                                }
+                            ]
+                        }
+                    ]
+                }
+            } as never);
+            (window.taskManagerAPI as any).getModelContextSize = jest.fn(async () => 1000000);
+            (window.taskManagerAPI as any).getTaskTodos = jest.fn(async () => []);
+
+            await view.reload();
+
+            // reload 首屏（尚未收到任何流式 progress）：状态行就应显示真实已思考 50 秒
+            const initialStatus = view.querySelector('.od-running-status[data-reasoning-status-start]') as HTMLElement;
+            expect(initialStatus).not.toBeNull();
+            expect(initialStatus.dataset.reasoningStatusStart).toBe(String(startedAt));
+            expect(initialStatus.querySelector('.od-running-status-time')?.textContent?.trim()).toBe('(已思考 50 秒)');
+
+            // 下一帧流式快照到达后，思考块计时同样从 50 秒继续而非归零
+            view._assistantRunningDetails.set(messageId, true);
+            const history = view.querySelector('#taskview-chat-history') as HTMLElement;
+            view._renderAssistantProgress(
+                {
+                    type: 'assistant',
+                    task_status: 'running',
+                    streaming: true,
+                    message_id: messageId,
+                    last_part_index: 0,
+                    last_part: {
+                        type: 'reasoning',
+                        contentLength: 12,
+                        elapsedSeconds: undefined,
+                        startedAt,
+                        text: '后台已经思考了一阵'
+                    }
+                },
+                history
+            );
+            const block = view.querySelector('.reasoning-block-od.reasoning-active') as HTMLElement;
+            expect(block?.dataset.reasoningStart).toBe(String(startedAt));
+            expect(block?.querySelector('.reasoning-time')?.textContent).toContain('已思考 50 秒');
+        } finally {
+            dateNow.mockRestore();
+        }
+    });
+
+    const mockRunningSnapshot = (messageId: string, content: Record<string, unknown>[]) => {
+        (window.taskManagerAPI.getFullTask as jest.Mock).mockResolvedValue({
+            task_status: 'running',
+            chat_context: {
+                messages: [{ role: 'assistant', message_id: messageId, content }]
+            }
+        } as never);
+        (window.taskManagerAPI as any).getModelContextSize = jest.fn(async () => 1000000);
+        (window.taskManagerAPI as any).getTaskTodos = jest.fn(async () => []);
+    };
+
+    test('verbose reload renders in-progress reasoning card active on snapshot startedAt', async () => {
+        notifySettingChanged({
+            locale: 'zh-CN',
+            gui_config: { output_mode: 'verbose', gui_reason_display: 'inline' }
+        });
+        const startedAt = 1_700_000_000_000;
+        let now = startedAt;
+        const dateNow = jest.spyOn(Date, 'now').mockImplementation(() => now);
+
+        try {
+            const part = new ReasoningMessagePart('后台思考内容', 'reasoning_content');
+            await part.render();
+            const dto = part.toRenderJSON() as Record<string, unknown>;
+            now = startedAt + 50_000;
+
+            const view = createView();
+            view.task_id = 'task-verbose-reload-reasoning';
+            view.innerHTML = '<div id="taskview-chat-history"></div>';
+            mockRunningSnapshot('message-verbose-reload', [dto]);
+
+            await view.reload();
+
+            // verbose 没有底部状态行，reload 后思考卡本身就必须延续计时
+            expect(view.querySelectorAll('.od-running-status')).toHaveLength(0);
+            const block = view.querySelector('.reasoning-block-od.reasoning-active') as HTMLElement;
+            expect(block).not.toBeNull();
+            expect(block.dataset.reasoningStart).toBe(String(startedAt));
+            expect(block.querySelector('.reasoning-time')?.textContent).toContain('已思考 50 秒');
+
+            // 无新流式帧时计时仍基于原起点推进
+            now = startedAt + 65_000;
+            TaskViewClass.updateReasoningPreview(block, '后台思考内容');
+            expect(block.querySelector('.reasoning-time')?.textContent).toContain('已思考 1 分 5 秒');
+        } finally {
+            dateNow.mockRestore();
+        }
+    });
+
+    test('minimal expanded-details reload renders reasoning card active on snapshot startedAt', async () => {
+        notifySettingChanged({
+            locale: 'zh-CN',
+            gui_config: { output_mode: 'minimal', gui_reason_display: 'inline' }
+        });
+        const startedAt = 1_700_000_000_000;
+        let now = startedAt;
+        const dateNow = jest.spyOn(Date, 'now').mockImplementation(() => now);
+
+        try {
+            const part = new ReasoningMessagePart('后台思考内容', 'reasoning_content');
+            await part.render();
+            const dto = part.toRenderJSON() as Record<string, unknown>;
+            now = startedAt + 50_000;
+
+            const view = createView();
+            view.task_id = 'task-min-expanded-reload-reasoning';
+            view.innerHTML = '<div id="taskview-chat-history"></div>';
+            const messageId = 'message-min-expanded-reload';
+            view._assistantRunningDetails.set(messageId, true);
+            mockRunningSnapshot(messageId, [dto]);
+
+            await view.reload();
+
+            const block = view.querySelector('.reasoning-block-od.reasoning-active') as HTMLElement;
+            expect(block).not.toBeNull();
+            expect(block.dataset.reasoningStart).toBe(String(startedAt));
+            expect(block.querySelector('.reasoning-time')?.textContent).toContain('已思考 50 秒');
+            const status = view.querySelector('.od-running-status[data-reasoning-status-start]') as HTMLElement;
+            expect(status.dataset.reasoningStatusStart).toBe(String(startedAt));
+            expect(status.querySelector('.od-running-status-time')?.textContent?.trim()).toBe('(已思考 50 秒)');
+        } finally {
+            dateNow.mockRestore();
+        }
+    });
+
+    test('snapshot reasoning with startedAt only streams as the active last part of a running message', () => {
+        notifySettingChanged({
+            locale: 'zh-CN',
+            gui_config: { output_mode: 'verbose', gui_reason_display: 'inline' }
+        });
+        const view = createView();
+        const startedAt = Date.now() - 50_000;
+        const renderBlocks = (parts: Record<string, unknown>[], isRunning: boolean) => {
+            view.innerHTML = view._renderAssistantOutputHtml(parts as any, {
+                isRunning,
+                messageId: 'm-snapshot-guard'
+            });
+            return [...view.querySelectorAll('.reasoning-block-od')] as HTMLElement[];
+        };
+
+        // 非末尾未固化思考（如 ACP 直接 push tool part 未固化上一段）：不按流式计时
+        const followedByTool = renderBlocks(
+            [{ type: 'reasoning', contentLength: 6, rendered: '第一段思考', startedAt }, toolPart(1, 1)],
+            true
+        );
+        expect(followedByTool[0].classList.contains('reasoning-completed')).toBe(true);
+        expect(followedByTool[0].hasAttribute('data-reasoning-start')).toBe(false);
+
+        // 已完成消息即使末尾 part 残留 startedAt，也不进入流式计时
+        const completedMessage = renderBlocks(
+            [{ type: 'reasoning', contentLength: 6, rendered: '第一段思考', startedAt }],
+            false
+        );
+        expect(completedMessage[0].classList.contains('reasoning-completed')).toBe(true);
+        expect(completedMessage[0].hasAttribute('data-reasoning-start')).toBe(false);
+    });
+
+    test('running status uses each new reasoning part startedAt after tool execution', () => {
+        const baseNow = 1_700_000_000_000;
+        const dateNow = jest.spyOn(Date, 'now').mockImplementation(() => baseNow);
+        try {
+            const view = createView();
+            const t0 = baseNow - 60_000;
+            const t1 = baseNow - 5_000;
+            const render = (parts: Record<string, unknown>[]) => {
+                view.innerHTML = view._renderAssistantOutputHtml(parts as any, {
+                    isRunning: true,
+                    messageId: 'message-multi-part-reasoning'
+                });
+                return view.querySelector('.od-running-status') as HTMLElement;
+            };
+
+            const first = render([{ type: 'reasoning', contentLength: 4, rendered: '第一段', startedAt: t0 }]);
+            expect(first?.dataset.reasoningStatusStart).toBe(String(t0));
+            expect(first?.querySelector('.od-running-status-time')?.textContent?.trim()).toBe('(已思考 1 分 0 秒)');
+
+            const tool = render([toolPart(1, 1)]);
+            expect(tool).not.toBeNull();
+            expect(tool.hasAttribute('data-reasoning-status-start')).toBe(false);
+            expect(tool.textContent).toContain('正在');
+
+            const second = render([
+                { type: 'reasoning', contentLength: 4, rendered: '第一段', elapsedSeconds: 20 },
+                toolPart(1, 1),
+                { type: 'reasoning', contentLength: 4, rendered: '第二段', startedAt: t1 }
+            ]);
+            expect(second?.dataset.reasoningStatusStart).toBe(String(t1));
+            expect(second?.querySelector('.od-running-status-time')?.textContent?.trim()).toBe('(已思考 5 秒)');
+        } finally {
+            dateNow.mockRestore();
+        }
+    });
+
+    const createConnectedTimerView = (id: string) => {
+        const view = createView();
+        // 屏蔽 connectedCallback 的异步初始化副作用，同时保留真实 DOM isConnected 供计时器挂载检查
+        Object.defineProperty(view, 'connectedCallback', { value() {}, configurable: true });
+        view.task_id = id;
+        view.innerHTML = '<div id="taskview-chat-history"></div>';
+        document.body.appendChild(view);
+        return view;
+    };
+
+    const stopAllReasoningTimers = (view: any, extraNodes: HTMLElement[] = []) => {
+        view._stopRunningStatusTimeTicker?.();
+        for (const el of [...view.querySelectorAll('.reasoning-block-od'), ...extraNodes]) {
+            if (el._reasoningTimeInterval) {
+                clearInterval(el._reasoningTimeInterval);
+                el._reasoningTimeInterval = null;
+            }
+        }
+        view.remove();
+    };
+
+    test('expanding running details during reasoning starts card timer without waiting for next chunk', () => {
+        jest.useFakeTimers();
+        notifySettingChanged({
+            locale: 'zh-CN',
+            gui_config: { output_mode: 'minimal', gui_reason_display: 'inline' }
+        });
+        const startedAt = 1_700_000_000_000;
+        let now = startedAt + 50_000;
+        const dateNow = jest.spyOn(Date, 'now').mockImplementation(() => now);
+        const view = createConnectedTimerView('task-expand-reasoning-timer');
+
+        try {
+            const history = view.querySelector('#taskview-chat-history') as HTMLElement;
+            view._renderAssistantProgress(
+                {
+                    type: 'assistant',
+                    task_status: 'running',
+                    streaming: true,
+                    message_id: 'm1',
+                    last_part_index: 0,
+                    last_part: { type: 'reasoning', contentLength: 4, startedAt, text: '思考文本' }
+                },
+                history
+            );
+            const statusBtn = view.querySelector('[data-running-output-toggle]') as HTMLElement;
+            expect(statusBtn).not.toBeNull();
+
+            view._handleProcessToggleClick({ target: statusBtn, preventDefault() {}, stopPropagation() {} });
+
+            const block = view.querySelector('.reasoning-block-od.reasoning-active') as HTMLElement;
+            expect(block).not.toBeNull();
+            expect(block.isConnected).toBe(true);
+            expect(block._reasoningTimeInterval).not.toBeNull();
+
+            // 期间没有任何新流式快照，卡片秒数也必须自行推进
+            now += 2000;
+            jest.advanceTimersByTime(2000);
+            expect(block.querySelector('.reasoning-time')?.textContent).toContain('已思考 52 秒');
+        } finally {
+            stopAllReasoningTimers(view);
+            dateNow.mockRestore();
+            jest.useRealTimers();
+        }
+    });
+
+    test('switching verbose to minimal during reasoning stops removed card timer', () => {
+        jest.useFakeTimers();
+        notifySettingChanged({
+            locale: 'zh-CN',
+            gui_config: { output_mode: 'verbose', gui_reason_display: 'inline' }
+        });
+        const startedAt = 1_700_000_000_000;
+        let now = startedAt + 10_000;
+        const dateNow = jest.spyOn(Date, 'now').mockImplementation(() => now);
+        const view = createConnectedTimerView('task-mode-switch-timer-cleanup');
+        let oldBlock: HTMLElement | undefined;
+
+        try {
+            const history = view.querySelector('#taskview-chat-history') as HTMLElement;
+            view._renderAssistantProgress(
+                {
+                    type: 'assistant',
+                    task_status: 'running',
+                    streaming: true,
+                    message_id: 'm1',
+                    last_part_index: 0,
+                    last_part: { type: 'reasoning', contentLength: 4, startedAt, text: '思考文本' }
+                },
+                history
+            );
+            oldBlock = view.querySelector('.reasoning-block-od.reasoning-active') as HTMLElement;
+            expect(oldBlock?.isConnected).toBe(true);
+            expect(oldBlock?._reasoningTimeInterval).toBeTruthy();
+
+            notifySettingChanged({
+                locale: 'zh-CN',
+                gui_config: { output_mode: 'minimal', gui_reason_display: 'inline' }
+            });
+            view._rerenderAssistantOutputsForModeChange();
+
+            // 不仅句柄清空，被移除的旧节点也不能再被 interval 写入
+            expect(oldBlock.isConnected).toBe(false);
+            expect(oldBlock._reasoningTimeInterval).toBeFalsy();
+            const oldTimeText = oldBlock.querySelector('.reasoning-time')?.textContent;
+            now += 2000;
+            jest.advanceTimersByTime(2000);
+            expect(oldBlock.querySelector('.reasoning-time')?.textContent).toBe(oldTimeText);
+        } finally {
+            stopAllReasoningTimers(view, oldBlock ? [oldBlock] : []);
+            dateNow.mockRestore();
+            jest.useRealTimers();
+        }
+    });
+
+    test('collapsing running details during reasoning stops removed card timer', () => {
+        jest.useFakeTimers();
+        notifySettingChanged({
+            locale: 'zh-CN',
+            gui_config: { output_mode: 'minimal', gui_reason_display: 'inline' }
+        });
+        const startedAt = 1_700_000_000_000;
+        let now = startedAt + 10_000;
+        const dateNow = jest.spyOn(Date, 'now').mockImplementation(() => now);
+        const view = createConnectedTimerView('task-collapse-details-timer-cleanup');
+        let oldBlock: HTMLElement | undefined;
+
+        try {
+            view._assistantRunningDetails.set('m1', true);
+            const history = view.querySelector('#taskview-chat-history') as HTMLElement;
+            view._renderAssistantProgress(
+                {
+                    type: 'assistant',
+                    task_status: 'running',
+                    streaming: true,
+                    message_id: 'm1',
+                    last_part_index: 0,
+                    last_part: { type: 'reasoning', contentLength: 4, startedAt, text: '思考文本' }
+                },
+                history
+            );
+            oldBlock = view.querySelector('.reasoning-block-od.reasoning-active') as HTMLElement;
+            expect(oldBlock?.isConnected).toBe(true);
+            expect(oldBlock?._reasoningTimeInterval).toBeTruthy();
+
+            const statusBtn = view.querySelector('[data-running-output-toggle]') as HTMLElement;
+            expect(statusBtn.getAttribute('aria-expanded')).toBe('true');
+            view._handleProcessToggleClick({ target: statusBtn, preventDefault() {}, stopPropagation() {} });
+
+            expect(oldBlock.isConnected).toBe(false);
+            expect(oldBlock._reasoningTimeInterval).toBeFalsy();
+            const oldTimeText = oldBlock.querySelector('.reasoning-time')?.textContent;
+            now += 2000;
+            jest.advanceTimersByTime(2000);
+            expect(oldBlock.querySelector('.reasoning-time')?.textContent).toBe(oldTimeText);
+        } finally {
+            stopAllReasoningTimers(view, oldBlock ? [oldBlock] : []);
+            dateNow.mockRestore();
+            jest.useRealTimers();
+        }
     });
 
     test('completed process rows keep symmetric spacing around the collapsed summary', () => {

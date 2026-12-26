@@ -13,7 +13,12 @@ import fs from 'fs';
 import fileType from 'file-type';
 import { getPlatform } from '../../../platforms/base.js';
 import { jimpLoader } from '../../loader/jimp.js';
-import { readImageDimensions, type ImageDimensions } from '../../utils/image-dimensions.js';
+import {
+    exifOrientationSwapsDimensions,
+    readImageDimensions,
+    readJpegExifOrientation,
+    type ImageDimensions
+} from '../../utils/image-dimensions.js';
 
 // jimp 体积大（bundle 内 ~2.6MB），仅在图片超出模型友好尺寸、需要用 JS 解码缩放
 // 时才加载。加载失败折叠为 ImageSourceError，与图片本身损坏走同一条降级路径。
@@ -163,6 +168,11 @@ async function readLocalImage(filePath: string): Promise<Buffer> {
     }
 }
 
+/** 展示方向是否与存储方向宽高互换：仅 JPEG 会被 jimp 按 EXIF Orientation 旋转，且仅 5~8 互换宽高。 */
+function isDisplayOrientationSwapped(input: Buffer, mimeType: string): boolean {
+    return mimeType === 'image/jpeg' && exifOrientationSwapsDimensions(readJpegExifOrientation(input));
+}
+
 async function processImageWithJimp(
     source: string,
     input: Buffer,
@@ -180,13 +190,13 @@ async function processImageWithJimp(
         throw new ImageSourceError('resize_unsupported', MAX_IMAGE_DIMENSION);
     }
     const image = await Jimp.read(input);
-    if (
-        image.width <= 0 ||
-        image.height <= 0 ||
-        image.width * image.height > MAX_IMAGE_PIXELS ||
-        image.width !== dimensions.width ||
-        image.height !== dimensions.height
-    ) {
+    // jimp 的解码尺寸与文件头尺寸来自同一个 SOF，二者不等只可能是解码时按 EXIF Orientation
+    // 旋转 90° 导致的宽高互换；用与 jimp 同一个 exif-parser 判定展示方向是否互换。
+    const swapped = isDisplayOrientationSwapped(input, mimeType);
+    const sameDimensions =
+        (image.width === dimensions.width && image.height === dimensions.height) ||
+        (swapped && image.width === dimensions.height && image.height === dimensions.width);
+    if (image.width <= 0 || image.height <= 0 || image.width * image.height > MAX_IMAGE_PIXELS || !sameDimensions) {
         throw new ImageSourceError('invalid_image');
     }
 
@@ -245,12 +255,15 @@ async function prepareImage(source: string, input: Buffer): Promise<LoadedImage>
             return await processImageWithJimp(source, input, detectedMime, dimensions);
         }
 
+        // 原样透传的 JPEG 仍带着 EXIF Orientation 标记，展示方（视觉模型/浏览器）会按它旋转；
+        // 与 jimp 分支（解码时已旋转）保持一致，这里按展示方向报告尺寸。
+        const swapped = isDisplayOrientationSwapped(input, detectedMime);
         return {
             source,
             dataUrl: `data:${detectedMime};base64,${input.toString('base64')}`,
             mimeType: detectedMime,
-            width: dimensions.width,
-            height: dimensions.height,
+            width: swapped ? dimensions.height : dimensions.width,
+            height: swapped ? dimensions.width : dimensions.height,
             byteLength: input.length
         };
     } catch (error) {

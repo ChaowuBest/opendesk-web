@@ -35,10 +35,13 @@ import { createTransferPolicyRules } from '../../../main/aikernel/security/polic
 import { createEditorPolicyRules } from '../../../main/aikernel/security/policies/editor.js';
 import { createRubyPolicyRules } from '../../../main/aikernel/security/policies/ruby.js';
 import { createAgentsPolicyRules } from '../../../main/aikernel/security/policies/agents.js';
+import { createHdcthisPolicyRules } from '../../../main/aikernel/security/policies/hdcthis.js';
 import { createDefaultPermissionRules, GlobPermissionEnforcer } from '../../../main/aikernel/security/enforcer.js';
+import { createReadonlyModePermissionRules } from '../../../main/aikernel/agents/main/modes/readonly.js';
 import {
     policyText,
     policyTextLinux,
+    policyTextOpenHarmony,
     hostPatternToVirtual
 } from '../../../main/applications/terminal/sandboxes/dynabox-policy.js';
 import type { PermissionRule } from '../../../main/aikernel/security/permission.js';
@@ -284,5 +287,93 @@ describe('app 策略接入 standard 模式引擎', () => {
         const linuxText = policyTextLinux('http://ep/decide', 't', '/work', linuxRules, HOME_UNIX);
         expect(linuxText).toContain(`path = ${JSON.stringify(`${HOME_UNIX}/.gitconfig`)}`);
         expect(linuxText).toContain(`path = ${JSON.stringify(`${HOME_UNIX}/.config/git/config`)}`);
+    });
+});
+
+describe('hdcthis app 策略（仅 OpenHarmony standard 模式）', () => {
+    const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const setPlatform = (value: string) => {
+        Object.defineProperty(process, 'platform', { value, configurable: true });
+    };
+    afterEach(() => {
+        Object.defineProperty(process, 'platform', originalPlatformDescriptor);
+    });
+
+    const HDC_DIRS = ['.hdcthis', '.hdcthis-cache', '.harmony'];
+    const HDC_TARGETS = [
+        `${HOME_UNIX}/.hdcthis/key.pwd`,
+        `${HOME_UNIX}/.hdcthis/.harmony/hdckey`,
+        `${HOME_UNIX}/.hdcthis-cache/hdc`,
+        `${HOME_UNIX}/.harmony/hdckey.key`
+    ];
+
+    test('OpenHarmony：三个目录的根与内容均 read/write allow，进入聚合策略与 standard 引擎', async () => {
+        setPlatform('openharmony');
+        const rules = createHdcthisPolicyRules(HOME_UNIX);
+        expect(rules).toHaveLength(12);
+        for (const dir of HDC_DIRS) {
+            for (const pathPattern of [`${HOME_UNIX}/${dir}`, `${HOME_UNIX}/${dir}/**`]) {
+                for (const action of ['read', 'write'] as const) {
+                    expect(rules).toContainEqual({ resourceType: 'file', action, pathPattern, effect: 'allow' });
+                }
+            }
+        }
+        expect(createAppPolicyRules(HOME_UNIX)).toEqual(expect.arrayContaining(rules));
+
+        const standardRules = createDefaultPermissionRules('/work', HOME_UNIX);
+        expect(standardRules).toEqual(expect.arrayContaining(rules));
+        const enforcer = await GlobPermissionEnforcer.create(standardRules);
+        for (const target of HDC_TARGETS) {
+            await expect(
+                enforcer.check({ resourceType: 'file', action: 'read', resourcePath: target })
+            ).resolves.toMatchObject({ effect: 'allow' });
+            await expect(
+                enforcer.check({ resourceType: 'file', action: 'write', resourcePath: target })
+            ).resolves.toMatchObject({ effect: 'allow' });
+        }
+    });
+
+    test('OpenHarmony：导出的 OHOS 沙箱策略包含三个目录的读写 allow（目录自身与子树）', () => {
+        setPlatform('openharmony');
+        const rules = createDefaultPermissionRules('/work', HOME_UNIX);
+        const ohText = policyTextOpenHarmony('http://ep/decide', 't', '/work', rules, HOME_UNIX, []);
+        for (const dir of HDC_DIRS) {
+            for (const access of ['read', 'write']) {
+                expect(ohText).toContain(
+                    `path = ${JSON.stringify(`${HOME_UNIX}/${dir}/**`)}\naccess = "${access}"\nperm = "allow"`
+                );
+                expect(ohText).toContain(
+                    `path = ${JSON.stringify(`${HOME_UNIX}/${dir}`)}\naccess = "${access}"\nperm = "allow"`
+                );
+            }
+        }
+    });
+
+    test('非 OpenHarmony 平台不注入 hdcthis 目录放行', () => {
+        for (const platform of ['linux', 'darwin', 'win32']) {
+            setPlatform(platform);
+            expect(createHdcthisPolicyRules(HOME_UNIX)).toEqual([]);
+            const patterns = createDefaultPermissionRules('/work', HOME_UNIX).map((r) => r.pathPattern);
+            for (const dir of HDC_DIRS) {
+                expect(patterns).not.toContain(`${HOME_UNIX}/${dir}`);
+                expect(patterns).not.toContain(`${HOME_UNIX}/${dir}/**`);
+            }
+        }
+    });
+
+    test('OpenHarmony readonly 模式不注入 hdcthis 放行（工作区外写入仍 deny）', async () => {
+        setPlatform('openharmony');
+        const readonlyRules = createReadonlyModePermissionRules('/work');
+        for (const dir of HDC_DIRS) {
+            expect(
+                readonlyRules.some((r) => r.pathPattern.startsWith(`${HOME_UNIX}/${dir}`) && r.effect === 'allow')
+            ).toBe(false);
+        }
+        const enforcer = await GlobPermissionEnforcer.create(readonlyRules);
+        for (const target of HDC_TARGETS) {
+            await expect(
+                enforcer.check({ resourceType: 'file', action: 'write', resourcePath: target })
+            ).resolves.toMatchObject({ effect: 'deny' });
+        }
     });
 });

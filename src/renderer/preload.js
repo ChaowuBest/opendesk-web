@@ -1361,10 +1361,35 @@ function exposeInteractiveTerminalAPI() {
     });
 }
 
+function exposeCodexMigrationAPI() {
+    safeExposeInMainWorld('codexMigrationAPI', {
+        preview: async (source) => {
+            const result = await ipcRenderer.invoke('codexMigration:previewCodexImport', source);
+            if (result.status !== 'ok') throw new Error(result.message);
+            return result.data;
+        },
+        discard: async (token) => {
+            await ipcRenderer.invoke('codexMigration:discardCodexImport', token);
+        },
+        migrate: async (token, selectedIds, workspace, tools) => {
+            const result = await ipcRenderer.invoke(
+                'codexMigration:migrateCodexImport',
+                token,
+                selectedIds,
+                workspace,
+                tools
+            );
+            if (result.status !== 'ok') throw new Error(result.message);
+            return result.data;
+        }
+    });
+}
+
 exposeApplicationAPI();
 exposeInteractiveTerminalAPI();
 exposeInspirationBridge();
 exposeTaskManagerAPI();
+exposeCodexMigrationAPI();
 exposeFSAPI();
 exposeOfficeHostAPI();
 exposeThemeAPI();
@@ -1633,8 +1658,8 @@ if (shouldExposeMainWindowAPIs()) {
     });
 
     // 保存设置的两个 API 共用同一次 IPC 调用与失败处理，只是暴露的字段不同
-    async function invokeSaveSettingObject(settingObject) {
-        const result = await ipcRenderer.invoke('setting:saveSettingObject', settingObject);
+    async function invokeSaveSettingObject(settingObject, channel = 'setting:saveSettingObject') {
+        const result = await ipcRenderer.invoke(channel, settingObject);
         if (result.status !== 'ok') {
             console.error('saving setting object failed', result.message);
             throw new Error(result.message);
@@ -1686,6 +1711,12 @@ if (shouldExposeMainWindowAPIs()) {
                 data: result.data,
                 sideEffectFailures: Array.isArray(result.sideEffectFailures) ? result.sideEffectFailures : []
             };
+        },
+        updateModelSettings: (change) => invokeSaveSettingObject(change, 'setting:updateModelSettings'),
+        completeAgentMigration: async (options) => {
+            const result = await ipcRenderer.invoke('setting:completeAgentMigration', options);
+            if (result.status !== 'ok') throw new Error(result.message);
+            return result.data;
         },
         onSettingChanged: (callback) => settingChangedDispatcher.subscribe(callback),
         isFullscreen: async () => {
@@ -1914,6 +1945,14 @@ if (shouldExposeMainWindowAPIs()) {
             const result = await ipcRenderer.invoke('mode:setTaskMode', taskId, modeId);
             if (result.status !== 'ok') {
                 console.error('setting task mode failed', result.message);
+                throw new Error(result.message);
+            }
+            return result.data;
+        },
+        getWorkspaceDefaultMode: async (workspace) => {
+            const result = await ipcRenderer.invoke('mode:getWorkspaceDefaultMode', workspace);
+            if (result.status !== 'ok') {
+                console.error('getting workspace default mode failed', result.message);
                 throw new Error(result.message);
             }
             return result.data;

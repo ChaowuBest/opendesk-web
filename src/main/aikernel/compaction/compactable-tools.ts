@@ -9,6 +9,10 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { FILE_MODIFICATION_TOOLS, matchesToolName } from '../../../common/utils/tool-call.js';
+
+export { matchesToolName };
+
 export const MICROCOMPACTABLE_TOOL_NAMES = new Set<string>([
     'readFile',
     'extractText',
@@ -16,10 +20,7 @@ export const MICROCOMPACTABLE_TOOL_NAMES = new Set<string>([
     'executePwsh',
     'executeBash',
     'executeZsh',
-    'writeFile',
-    'editFile',
-    'searchReplace',
-    'applyPatch',
+    ...FILE_MODIFICATION_TOOLS,
     'globFiles',
     'grepFiles',
     'webFetch',
@@ -27,10 +28,6 @@ export const MICROCOMPACTABLE_TOOL_NAMES = new Set<string>([
 ]);
 
 export const TOOL_RESULT_BUDGET_EXCLUDED_TOOL_NAMES = new Set<string>(['readFile']);
-
-export function matchesToolName(toolName: string, candidate: string): boolean {
-    return toolName === candidate || toolName.endsWith(`-${candidate}`);
-}
 
 function matchesToolNameSet(toolName: string, candidates: Iterable<string>): boolean {
     for (const candidate of candidates) {

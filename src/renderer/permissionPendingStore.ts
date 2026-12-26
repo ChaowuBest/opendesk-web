@@ -37,7 +37,8 @@ export class PermissionPendingStore<TData = unknown> {
     }
 
     respond(requestId: string): void {
-        this.pendingRequests.delete(requestId);
+        // 本地答复没有后续的 dismiss 广播，侧栏等订阅者也要同步清除提示。
+        this.receiveDismiss(requestId);
     }
 
     onRequest(callback: PermissionRequestCallback<TData>): void {

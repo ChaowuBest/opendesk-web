@@ -5,7 +5,7 @@
  * You may obtain a copy of Mulan PSL v2 at: http://license.coscl.org.cn/MulanPSL2
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
  * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
- * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
  * See the Mulan PSL v2 for more details.
  */
 
@@ -20,6 +20,7 @@ import {
     type TaskImportEntry,
     type TaskImportPreview as TaskImportSnapshot
 } from './task-bundle.js';
+import type { TaskTransferStage } from './task-transfer-error.js';
 import { logger } from './logger.js';
 import { t } from '../../locale/index.js';
 
@@ -41,10 +42,15 @@ export interface TaskExportResult {
     count: number;
     filePath: string;
 }
+export type TaskImportResult = number;
 export interface TaskTransferService {
     previewTaskImport(): Promise<TaskTransferResult<TaskImportPreviewResult | null>>;
     discardTaskImport(token: unknown): Promise<TaskTransferResult<void>>;
-    importTaskBundle(token: unknown, selectedIds: unknown, workspace: unknown): Promise<TaskTransferResult<number>>;
+    importTaskBundle(
+        token: unknown,
+        selectedIds: unknown,
+        workspace: unknown
+    ): Promise<TaskTransferResult<TaskImportResult>>;
     exportTaskBundle(selectedIds: unknown): Promise<TaskTransferResult<TaskExportResult | null>>;
     /** 宿主退出时丢弃未消费的导入快照：关闭压缩包句柄并删除临时目录，可重复调用。 */
     dispose(): Promise<void>;
@@ -79,7 +85,10 @@ export function createTaskTransferService(deps: {
             return { status: 'ok', data: await action() };
         } catch (error) {
             const code = error instanceof TaskTransferError ? error.code : 'writeFailed';
-            const diagnostic = formatDiagnostic(error, name);
+            const diagnostic = formatTaskTransferDiagnostic(
+                error,
+                name === 'previewTaskImport' ? 'readImportFile' : undefined
+            );
             const cause = error instanceof Error ? error.cause : undefined;
             logger.warn(
                 `Task transfer ${name} failed: ${diagnostic || String(error)}\n${cause instanceof Error ? cause.stack : error instanceof Error ? error.stack : ''}`
@@ -142,7 +151,6 @@ export function createTaskTransferService(deps: {
                         selectedIds,
                         deps.getManager(),
                         workspace,
-                        // v2 bundle 的随包 artifacts 在任务提交成功后还原（best-effort）
                         { restoreArtifacts: prepared.snapshot.restoreArtifacts }
                     );
                     await discard();
@@ -172,10 +180,10 @@ export function createTaskTransferService(deps: {
     };
 }
 
-function formatDiagnostic(error: unknown, operation: string): string {
+export function formatTaskTransferDiagnostic(error: unknown, defaultStage?: TaskTransferStage): string {
     const transfer = error instanceof TaskTransferError ? error : undefined;
     if (transfer && transfer.cause === undefined) return '';
-    const stage = transfer?.stage ?? (operation === 'previewTaskImport' ? 'readImportFile' : undefined);
+    const stage = transfer?.stage ?? defaultStage;
     const lines: string[] = [];
     if (stage) lines.push(`${t('taskTransfer.diagnostic.stage')}: ${t(`taskTransfer.stage.${stage}`)}`);
     let current: unknown = transfer?.cause ?? error;

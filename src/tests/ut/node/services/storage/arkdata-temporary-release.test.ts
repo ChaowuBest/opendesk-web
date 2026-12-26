@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { stripTypeScriptTypes } from 'node:module';
 import {
     retryArkdataStoreReleases,
@@ -35,7 +36,8 @@ assert.equal(getOpendeskDirectory(), profileDirectory);
 assert.equal(getLogDirectory(), path.join(profileDirectory, 'logs'));
 console.log(JSON.stringify({ profile: profileDirectory, logs: getLogDirectory() }));
 after(() => fs.rmSync(profileDirectory, { recursive: true, force: true }));
-const app = new URL('../../../../../../', import.meta.url).pathname.replace(/\/$/, '');
+// fileURLToPath 而非 URL.pathname：后者百分号编码空格，路径含空格的 CI 工作目录会拼出错误路径
+const app = fileURLToPath(new URL('../../../../../../', import.meta.url)).replace(/\/$/, '');
 const adapterRoot = process.env.OPENDESK_ARKDATA_ADAPTER_DIR;
 if (adapterRoot) {
     const strip = (source: string) =>

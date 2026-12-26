@@ -18,7 +18,10 @@ describe('PermissionPendingStore', () => {
         const received: string[] = [];
 
         store.receiveRequest('perm-1', { taskId: 'task-a' });
+        const dismissed: string[] = [];
+        store.onDismiss((id) => dismissed.push(id));
         store.respond('perm-1');
+        expect(dismissed).toEqual(['perm-1']);
         store.onRequest((requestId) => {
             received.push(requestId);
         });

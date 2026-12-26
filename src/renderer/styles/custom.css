@@ -3249,7 +3249,8 @@ html[data-theme='dark'] .sb-app-popover-icon-wrap img.sb-app-icon-svg {
     transition: opacity 0.15s ease;
     pointer-events: none;
 }
-.sp-card:hover .sp-card-actions {
+.sp-card:hover .sp-card-actions,
+.sp-card:focus-within .sp-card-actions {
     opacity: 1;
     pointer-events: auto;
 }
@@ -5158,6 +5159,142 @@ agent-input[hide-disclaimer] .agent-input-footer {
     color: #e8563f;
 }
 
+/* ── Turn referenced files card (逻辑 turn 末尾的文件清单) ── */
+.od-turn-files {
+    margin: 10px 4px 0;
+    padding: 10px 12px;
+    border: 1px solid var(--chat-line);
+    border-radius: 12px;
+    background: var(--chat-sb-bg);
+    min-width: 0;
+}
+.od-turn-files-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    margin-bottom: 8px;
+}
+.od-turn-files-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    color: var(--chat-ink3);
+    line-height: 1.4;
+}
+/* 展开/收起按钮：仅内容溢出（is-collapsible）时出现，导出静态 HTML 不跑测量脚本，
+   按钮保持隐藏、文件清单完整展示。按钮同时带文字标注与 chevron 图标 */
+.od-turn-files-toggle {
+    display: none;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 3px;
+    height: 22px;
+    margin: -2px -4px -2px 0;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--chat-ink3);
+    font-family: inherit;
+    font-size: var(--fs-xs);
+    line-height: 1;
+    cursor: pointer;
+    transition:
+        background 0.18s ease,
+        color 0.18s ease;
+}
+.od-turn-files.is-collapsible .od-turn-files-toggle {
+    display: inline-flex;
+}
+.od-turn-files-toggle:hover {
+    background: var(--chat-hover);
+    color: var(--chat-ink2);
+}
+.od-turn-files-toggle:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--chat-accent) 60%, transparent);
+    outline-offset: 1px;
+}
+.od-turn-files-toggle-text {
+    white-space: nowrap;
+}
+.od-turn-files-toggle-icon {
+    flex-shrink: 0;
+    transition: transform 0.18s ease;
+}
+.od-turn-files.is-expanded .od-turn-files-toggle-icon {
+    transform: rotate(180deg);
+}
+/* 收起态末尾的「等 N 个」标记：仅可折叠且收起时显示，由 syncTurnFilesCards 插到
+   最后一个可见胶囊之后 */
+.od-turn-files-more {
+    display: none;
+    align-items: center;
+    height: 19px;
+    padding: 0 2px;
+    font-size: 11px;
+    line-height: 19px;
+    color: var(--chat-ink3);
+    white-space: nowrap;
+}
+.od-turn-files.is-collapsible:not(.is-expanded) .od-turn-files-more {
+    display: inline-flex;
+}
+.od-turn-files-more.is-measuring {
+    display: inline-flex;
+    position: absolute;
+    width: max-content;
+    visibility: hidden;
+}
+.od-turn-files-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+/* 折叠态：只露出前两行胶囊，其余行由 JS 测量后打标记隐藏（不裁剪，避免把分组
+   标题或胶囊从中间切断）；展开后全部露出 */
+.od-turn-files.is-collapsible {
+    cursor: pointer;
+}
+.od-turn-files:not(.is-expanded) .od-turn-files-chip[data-turn-files-row-hidden],
+.od-turn-files:not(.is-expanded) .od-turn-files-group[data-turn-files-row-hidden] {
+    display: none;
+}
+.od-turn-files-group {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+}
+.od-turn-files-label {
+    flex-shrink: 0;
+    padding-top: 2px;
+    font-size: var(--fs-xs);
+    color: var(--chat-ink3);
+    line-height: 19px;
+}
+.od-turn-files-chips {
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+}
+.od-turn-files .od-turn-files-chip {
+    max-width: 100%;
+}
+.od-turn-files .od-turn-files-chip .od-file-pill-name {
+    max-width: 260px;
+}
+/* 逻辑连续的前一条 assistant 消息（中间只夹 internal user）不是本轮结尾，
+   其卡片在实时续接阶段需隐藏，文件清单统一由链尾那张卡片承载。
+   与 meta 行同款做法：用 CSS 而非删 DOM，对所有补渲染路径免疫。 */
+.od-assistant-msg-container[data-continuation='true'] .od-turn-files {
+    display: none;
+}
+
 /* ApplicationAgentInput stop button animation */
 @keyframes app-stop-ring-pulse {
     0%,
@@ -5890,4 +6027,109 @@ html[data-theme='dark'] .od-goal-eval-kind-neutral {
     --od-goal-eval-accent: #9c9c9c;
     --od-goal-eval-bg: rgba(255, 255, 255, 0.04);
     --od-goal-eval-title: #e4e4e4;
+}
+
+.sb-automation {
+    position: relative;
+    display: flex;
+    align-items: center;
+    border-radius: 7px;
+    padding-right: 5px;
+}
+.sb-automation:has([data-sidebar-app][hidden]) {
+    display: none;
+}
+.sb-automation .sb-nav-btn {
+    flex: 1;
+    min-width: 0;
+    gap: 7px;
+}
+/* 已读胶囊是导航按钮的兄弟节点：悬停高亮必须挂到整行容器上，否则底色只覆盖左半边的按钮。
+   同理按钮自身的 hover/active 底色要让位，避免与整行底色叠成一块深色。
+   选择器带上 .sb-nav-row 前缀：.sb-automation 类在收起态窄条按钮上也被复用，
+   不限定展开态会压过 .sb-collapsed-btn:hover 的底色，让窄条里只有这一个按钮变色。
+   胶囊绝对定位脱离文档流，容器无需为它预留横向 padding，按钮宽度与相邻导航按钮一致。 */
+.sb-nav-row .sb-automation:hover,
+.sb-nav-row .sb-automation:focus-within {
+    background: color-mix(in srgb, var(--od-text) 7%, transparent);
+}
+.sb-nav-row .sb-automation > .sb-nav-btn:hover,
+.sb-nav-row .sb-automation > .sb-nav-btn-active {
+    background: transparent;
+}
+.sb-automation-count {
+    font-size: calc(var(--fs-base) * 11 / 13);
+    color: var(--od-text-muted);
+    white-space: nowrap;
+}
+.sb-automation-count.pending {
+    color: var(--chat-amber);
+    font-weight: 600;
+}
+/* 「标为已读」胶囊：小图标 + 文案，脱离文档流浮在行右端。
+   非悬停桌面态只切 opacity（见下方 @media），绝对定位保证透明隐藏时不占 flex 宽度、
+   不会把「自动化任务」挤成省略号；显示时以不透明底色盖住下方内容避免文字重叠，超长按 55% 截断。 */
+.sb-automation-read {
+    position: absolute;
+    top: calc((28px - 20px) / 2);
+    inset-inline-end: calc((28px - 20px) / 2);
+    z-index: 1;
+    max-width: 55%;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 999px;
+    background: var(--od-bg);
+    color: var(--od-text-muted);
+    cursor: pointer;
+    font-size: calc(var(--fs-base) * 11 / 13);
+    line-height: 1;
+}
+/* display:flex 会压过 UA 的 [hidden] 规则，没有未读时必须显式让位 */
+.sb-automation-read[hidden] {
+    display: none;
+}
+.sb-automation-read-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.sb-automation-read:is(:hover, :focus-visible) {
+    color: color-mix(in srgb, var(--chat-green) 55%, var(--od-text-muted));
+    background: var(--od-bg);
+}
+.sb-collapsed-top .sb-automation-count:not(:empty) {
+    position: absolute;
+    right: 0;
+    top: -4px;
+    border-radius: 8px;
+    padding: 0 3px;
+    background: #cc3625;
+    color: white;
+    font-size: 10px;
+}
+.sb-collapsed-top .sb-automation-count.pending {
+    background: #bd550f;
+    min-width: 14px;
+}
+@media (hover: hover) and (pointer: fine) {
+    .sb-automation:not(:hover, :focus-within) .sb-automation-read {
+        opacity: 0;
+        pointer-events: none;
+    }
+}
+/* 无悬停能力设备（触摸/粗指针）没有 hover 显隐，胶囊常显：
+   改回行内占位，避免不透明胶囊浮在按钮上方遮住「自动化任务」文案与未读数。 */
+@media (hover: none), (pointer: coarse) {
+    .sb-automation-read {
+        position: static;
+        inset: auto;
+        margin-inline-start: 4px;
+    }
+}
+body:has(#app-frames-container[data-current='todomgr']) .sb-automation {
+    background: var(--chat-hover, #e9e9e9);
 }

@@ -10,7 +10,7 @@ import { resolveVisibleToolResultContent } from '../../../main/aikernel/tool-res
 import { GoalStates } from '../../../main/aikernel/goal/state.js';
 import { getGoalExtension } from '../../../main/aikernel/goal/task-extension.js';
 import { getTaskDirectory, setCustomOpendeskDirectory } from '../../../main/utils/setting.js';
-import { exportTaskBundle, importTaskEntries } from '../../../main/aikernel/task/transfer.js';
+import { exportTaskBundle, importTaskEntries, TASK_IMPORT_MAX_ATTEMPTS } from '../../../main/aikernel/task/transfer.js';
 
 import { readTaskImportFile, type TaskImportPreview } from '../../../main/utils/task-bundle.js';
 
@@ -246,11 +246,14 @@ describe('task transfer persistence', () => {
 
     test('stops retrying a persistent index lock and rolls back the batch', async () => {
         const { destination, entries } = await prepare();
+        const indexPath = path.join(directory, 'tasks', 'task_list.json');
         const rename = fs.renameSync;
         let failures = 0;
         const cause = Object.assign(new Error('still locked'), { code: 'EPERM', syscall: 'rename' });
+        // 同 worker 其它测试可能遗留后台写索引；只拦截本批次的 indexPath，
+        // 避免把无关 task_list.json 的 rename 计入重试次数并向其后退重试注入 EPERM。
         jest.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
-            if (String(to).endsWith('task_list.json')) {
+            if (String(to) === indexPath) {
                 failures++;
                 throw cause;
             }
@@ -261,7 +264,7 @@ describe('task transfer persistence', () => {
             cause
         });
         expect(failures).toBeGreaterThan(1);
-        expect(failures).toBeLessThanOrEqual(8);
+        expect(failures).toBe(TASK_IMPORT_MAX_ATTEMPTS);
         expect(destination.tasks).toEqual([]);
         expect(fs.readdirSync(path.join(directory, 'tasks'))).toEqual([]);
     });

@@ -677,10 +677,7 @@ describe('task-view 发送消息时强制进入滚动到底部状态', () => {
                 id: 'queue-1',
                 message: 'queued message',
                 attachedFilePaths: [],
-                attachedImages: [],
-                selectedModel: undefined,
-                reasoningEffort: undefined,
-                selectedExecutionNodeId: undefined
+                attachedImages: []
             }
         ];
 
@@ -708,10 +705,7 @@ describe('task-view 发送消息时强制进入滚动到底部状态', () => {
                 id: 'queue-1',
                 message: 'send now',
                 attachedFilePaths: [],
-                attachedImages: [],
-                selectedModel: undefined,
-                reasoningEffort: undefined,
-                selectedExecutionNodeId: undefined
+                attachedImages: []
             }
         ];
         taskView._handleRunningGoalInput = jest.fn(async () => undefined);

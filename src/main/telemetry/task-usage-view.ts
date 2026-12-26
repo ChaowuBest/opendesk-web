@@ -24,6 +24,7 @@ export interface TaskUsageViewTask {
 
 export interface TaskUsageViewDependencies {
     listTasks(): readonly TaskUsageViewTask[];
+    /** 只取元数据即可：不要在被调用方里加载任务历史（排行榜最多看 30 个任务） */
     getTask(taskId: string): TaskUsageViewTask | null | undefined;
     isDeveloperMode(): boolean;
     isTaskVisible(task: TaskUsageViewTask, developerMode: boolean): boolean;

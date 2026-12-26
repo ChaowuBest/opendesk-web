@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isNewerVersion, isValidVersion } from '../utils/version.js';
+import { parseJsonChunkedAsync } from '../utils/json-chunked-parse.js';
 import type { ReadyUpdateRecord, UpdateRelease, UpdateServiceResponse, UpdateState } from './types.js';
 
 export interface UpdateCoordinatorDependencies {
@@ -79,7 +80,9 @@ export class UpdateCoordinator {
 
     async restore(): Promise<UpdateState> {
         try {
-            const raw = JSON.parse(await fs.promises.readFile(this.readyRecordPath, 'utf8')) as ReadyUpdateRecord;
+            const raw = (await parseJsonChunkedAsync(
+                await fs.promises.readFile(this.readyRecordPath, 'utf8')
+            )) as ReadyUpdateRecord;
             if (
                 typeof raw.requestId !== 'string' ||
                 !/^[0-9a-f-]{36}$/i.test(raw.requestId) ||

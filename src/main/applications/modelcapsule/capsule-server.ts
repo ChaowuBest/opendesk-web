@@ -26,6 +26,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { getPlatform } from '../../../platforms/base.js';
 import { logger } from '../../utils/logger.js';
 import { toErrorMessage } from '../../../common/utils/error.js';
+import { isNewerVersion } from '../../utils/version.js';
 import { t } from './locale/index.js';
 
 /** capsule 二进制下载地址（版本或路径变化时只改这里） */
@@ -93,7 +94,12 @@ export interface CapsuleInstalledModel {
 export interface ModelCapsuleCard {
     id: string;
     name: string;
+    /** 仓库最新版本；仅本机已安装时退化为本地版本 */
     version?: string;
+    /** 本机已安装版本（服务端 /v1/models 上报）；未安装或旧服务端未上报时为空 */
+    installedVersion?: string;
+    /** 已安装且仓库最新版本更新时为 true */
+    hasUpgrade?: boolean;
     type: string;
     description: string;
     icon?: string;
@@ -255,10 +261,14 @@ export function mergeModelCapsules(
         if (!id || seen.has(id)) continue;
         seen.add(id);
         const local = installedById.get(id);
+        const version = str(item.version);
+        const installedVersion = local ? str(local.version) : undefined;
         cards.push({
             id,
             name: str(item.name) ?? id,
-            version: str(item.version),
+            version,
+            installedVersion,
+            hasUpgrade: installedVersion !== undefined && isNewerVersion(version, installedVersion),
             type: str(item.type) ?? '',
             description: str(item.description) ?? '',
             icon: str(item.icon),
@@ -273,9 +283,13 @@ export function mergeModelCapsules(
         const id = str(local.id);
         if (!id || seen.has(id)) continue;
         seen.add(id);
+        const localVersion = str(local.version);
         cards.push({
             id,
             name: str(local.name) ?? id,
+            version: localVersion,
+            installedVersion: localVersion,
+            hasUpgrade: false,
             type: str(local.type) ?? '',
             description: str(local.description) ?? '',
             icon: str(local.icon),
@@ -692,7 +706,21 @@ export class CapsuleServer {
 
     /** 流式安装模型（NDJSON 进度通过 onEvent 回调上报） */
     async install(id: string, onEvent?: (event: CapsuleInstallEvent) => void): Promise<CapsuleInstallEvent> {
-        const response = await this.request(`/manage/install?capsule-id=${encodeURIComponent(id)}&stream=1`, {
+        return await this.runModelJob('install', id, onEvent);
+    }
+
+    /** 流式升级已安装模型（NDJSON 进度通过 onEvent 回调上报） */
+    async upgrade(id: string, onEvent?: (event: CapsuleInstallEvent) => void): Promise<CapsuleInstallEvent> {
+        return await this.runModelJob('upgrade', id, onEvent);
+    }
+
+    private async runModelJob(
+        action: 'install' | 'upgrade',
+        id: string,
+        onEvent?: (event: CapsuleInstallEvent) => void
+    ): Promise<CapsuleInstallEvent> {
+        const failureMessage = t(action === 'upgrade' ? 'error.upgradeFailed' : 'error.installFailed');
+        const response = await this.request(`/manage/${action}?capsule-id=${encodeURIComponent(id)}&stream=1`, {
             method: 'POST'
         });
         const contentType = response.headers.get('content-type') ?? '';
@@ -700,13 +728,13 @@ export class CapsuleServer {
             const data = (await response.json()) as CapsuleInstallEvent;
             onEvent?.(data);
             if (data?.status === 'failed') {
-                throw new Error(data.error || t('error.installFailed'));
+                throw new Error(data.error || failureMessage);
             }
             return data;
         }
         const reader = response.body?.getReader();
         if (!reader) {
-            throw new Error(t('error.installFailed'));
+            throw new Error(failureMessage);
         }
         const decoder = new TextDecoder();
         const state: { terminal: CapsuleInstallEvent | null } = { terminal: null };
@@ -743,10 +771,10 @@ export class CapsuleServer {
             reader.releaseLock();
         }
         if (!state.terminal) {
-            throw new Error(t('error.installFailed'));
+            throw new Error(failureMessage);
         }
         if (state.terminal.status === 'failed') {
-            throw new Error(state.terminal.error || t('error.installFailed'));
+            throw new Error(state.terminal.error || failureMessage);
         }
         return state.terminal;
     }

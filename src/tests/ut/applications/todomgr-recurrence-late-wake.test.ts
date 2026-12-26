@@ -31,7 +31,7 @@ describe('TodoMgr recurrence timers after a delayed wake', () => {
         tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opendesk-recurrence-late-wake-'));
         worker = new TodoMgrWorker('todomgr', tempDir);
         (worker as any).globalTodosPath = path.join(tempDir, 'global_todos.json');
-        dispatch = jest.spyOn(worker as any, 'callApp').mockImplementation(() => {});
+        dispatch = jest.spyOn(worker as any, 'callAppWithResponse').mockImplementation(async () => {});
         jest.spyOn(worker as any, 'emitEvent').mockImplementation(async () => {});
     });
 
@@ -58,12 +58,34 @@ describe('TodoMgr recurrence timers after a delayed wake', () => {
             legacy: dispatch.mock.calls.filter((call) => call[1] === legacy.id).length,
             recurrence: dispatch.mock.calls.filter((call) => call[1] === recurrence.id).length
         }).toEqual({ legacy: 1, recurrence: 1 });
+        const occurrence = Date.parse('2026-10-23T09:00:00Z');
+        expect(dispatch.mock.calls.map((call) => call.at(-1))).toMatchObject([
+            { triggerId: `auto:${occurrence}` },
+            { triggerId: `auto:${occurrence}` }
+        ]);
         expect(recurrence.last_triggered_at).toBe('2026-10-23T09:01:02.000Z');
 
         await job(recurrence.id).trigger();
         await jest.advanceTimersByTimeAsync(60_000);
         await job(recurrence.id).trigger();
         expect(dispatch).toHaveBeenCalledTimes(2);
+    });
+
+    test.each([1, 24 * 60])('retries or supersedes a failed reservation after %i minutes', async (minutes) => {
+        const firstRun = new Date('2026-10-23T09:00:00Z');
+        jest.setSystemTime(firstRun);
+        const todo = await addRecurrence();
+        dispatch.mockRejectedValueOnce(new Error('Temporary write failure'));
+        await job(todo.id).trigger();
+        expect(todo.last_triggered_at).toBeUndefined();
+
+        const nextRun = new Date(firstRun.getTime() + minutes * 60_000);
+        jest.setSystemTime(nextRun);
+        await job(todo.id).trigger();
+        expect(dispatch).toHaveBeenCalledTimes(2);
+        const expected = minutes === 1 ? firstRun : nextRun;
+        expect(dispatch.mock.calls[1].at(-1)).toMatchObject({ triggerId: `auto:${expected.getTime()}` });
+        expect(todo.last_triggered_at).toBeDefined();
     });
 
     test('coalesces a long live suspension without scanning every missed minute or replaying a backlog', async () => {

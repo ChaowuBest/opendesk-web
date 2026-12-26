@@ -25,7 +25,8 @@ const PROJECT_ROOT = path.resolve(__dirname, '..');
 const MAIN_ROOT = path.join(PROJECT_ROOT, 'src', 'main');
 
 const LAYER_DEPS = {
-    utils: [],
+    // utils 可依赖 loader：按需加载的运行时能力（如 node:zlib 的 zstd）须经 loader 封装，不能静态具名导入。
+    utils: ['loader'],
     // 大体积依赖的懒加载包装：基础设施层，允许依赖 utils，其余层均可依赖它。
     loader: ['utils'],
     telemetry: ['utils', 'loader', 'aikernel'],

@@ -365,11 +365,13 @@ test('desktop and CLI delegate phone access to the registered application', () =
     assert.ok(auth >= 0 && auth < workbench && workbench < initialized && started > registered);
     assert.doesNotMatch(main.slice(initialized, registered), /await/);
     assert.doesNotMatch(main.slice(started - 20, started), /await\s+$/);
-    assert.match(
-        main,
-        /createMobileQuitBarrier\(\s*\(\) => mobileAccess\.beforeExit\(\),\s*\(\) => app\.quit\(\)\s*\)/
+    const barrier = main.slice(
+        main.indexOf('const deferQuitForPendingWrites = createMobileQuitBarrier('),
+        main.indexOf("app.on('before-quit'")
     );
-    assert.match(main, /if \(officeQuitApproved\) \{\s*if \(deferQuitForMobileAccess\(\)\)/);
+    assert.match(barrier, /createMobileQuitBarrier\(\s*async \(\) => \{\s*try \{\s*await mobileAccess\.beforeExit\(\)/);
+    assert.match(barrier, /finally \{[\s\S]*await TaskView\.flushPendingWrites\(\);[\s\S]*\},\s*\(\) => app\.quit\(\)/);
+    assert.match(main, /if \(officeQuitApproved\) \{\s*if \(deferQuitForPendingWrites\(\)\)/);
     assert.match(
         main,
         /quitForRestart: \(\) => \{\s*officeQuitApproved = true;\s*isAppQuitting = true;\s*app\.quit\(\)/

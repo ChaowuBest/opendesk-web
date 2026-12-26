@@ -61,19 +61,20 @@ class NotificationPanel extends HTMLElement {
         this._unsubscribeNotification = null;
     }
 
-    onNotificationReceived(type, source, title, message) {
+    onNotificationReceived(type, source, title, message, action) {
         console.info(`notification received`, type, source, title, message);
         const icon = ICON_MAP[type];
         const notificationId = crypto.randomUUID();
         const notificationHtml = `
         <div
             id="notification-${notificationId}"
+            role="status"
             class="notification-toast relative overflow-hidden rounded-[22px] bg-white/70 p-4 shadow-[0_10px_30px_-5px_rgba(0,0,0,0.1)] backdrop-blur-xl ring-1 ring-black/5 transition-all duration-300 hover:bg-gray-50"
         >
             <div class="flex gap-3 items-center">
                 ${icon}
                 <div class="flex-1">
-                    <h3 class="text-[14px] font-semibold text-gray-900">${title} <span class="text-xs text-gray-500">(@${source})</span></h3>
+                    <h3 class="text-[14px] font-semibold text-gray-900">${title} <span class="text-xs text-gray-500 ${action ? 'block' : ''}">(@${source})</span></h3>
                     <p class="text-[13px] leading-tight text-gray-600/90">${message}</p>
                 </div>
                 <button
@@ -95,18 +96,25 @@ class NotificationPanel extends HTMLElement {
 
         // 只为新添加的按钮添加事件监听器，避免重复添加
         const closeBtn = notificationElement.querySelector(`.close-notification-btn`);
+        if (action) {
+            const button = document.createElement('button');
+            button.className = 'notification-action shrink-0 text-sm underline cursor-pointer';
+            button.textContent = action.label;
+            button.onclick = () => {
+                button.disabled = true;
+                void this.closeNotification(notificationId);
+                action.onClick();
+            };
+            closeBtn.before(button);
+        }
         closeBtn.addEventListener('click', async () => {
             const notificationId = closeBtn.getAttribute('data-notification_id');
             console.info('close notification btn clicked', notificationId);
             await this.closeNotification(notificationId);
         });
 
-        this.closeNotificationTimeouts.set(
-            notificationId,
-            setTimeout(async () => {
-                await this.closeNotification(notificationId);
-            }, 5000)
-        );
+        const timer = setTimeout(() => this.closeNotification(notificationId), action ? 6000 : 5000);
+        this.closeNotificationTimeouts.set(notificationId, timer);
     }
 
     async closeNotification(notificationId) {

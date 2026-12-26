@@ -51,9 +51,6 @@ const { createGuiTask } = await import('../../../main/applications/task-gui/oper
  */
 function inspirationHost(prompt: unknown, workspace: string | null) {
     const host: Record<string, unknown> = {
-        get currentModeId() {
-            return 'main-mode';
-        },
         permissionPromptFactory: () => prompt,
         createInteractionToolset: () => ({ kind: 'interactive' })
     };

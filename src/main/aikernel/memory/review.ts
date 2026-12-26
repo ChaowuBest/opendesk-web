@@ -33,8 +33,9 @@ import {
     createMemoryToolset
 } from './tools.js';
 import { formatMemoryIndexForReview } from './factorial_memory.js';
+import { MEMORY_REVIEW_TASK_NAME } from '../../../common/automation.js';
 
-export const MEMORY_REVIEW_TASK_NAME = '[记忆更新] 长期记忆';
+export { MEMORY_REVIEW_TASK_NAME };
 
 export const MEMORY_REVIEW_ALLOWED_TOOLS = [
     UPDATE_USER_PORTRAIT_TOOL_NAME,
@@ -55,6 +56,7 @@ let reviewHookUnregister: (() => void) | null = null;
 export interface RegisterMemoryReviewHookOptions {
     taskManagerState: TaskManagerState;
     initializeReviewTask: (task: TaskState) => Promise<void>;
+    onReviewFinished?: (task: TaskState) => Promise<void> | void;
 }
 
 function isMemoryReviewTask(task: TaskState): boolean {
@@ -256,7 +258,8 @@ ${memoryIndex}
 本轮对话:
 \`\`\`text
 ${transcript}
-\`\`\``;
+\`\`\`
+在最终回复末尾另起一行输出仅含 summary 字段的 JSON 对象，值为不超过 200 字的本次运行短摘要。示例：{"summary":"已完成本次任务"}。`;
 }
 
 export async function startMemoryReviewTask(
@@ -308,6 +311,7 @@ async function initializeMemoryReviewTask(
     }
 ): Promise<void> {
     const { options, currentPortrait, workspace } = context;
+    reviewTask.origin = { type: 'automation' };
     reviewTask.markAsInternal();
     await options.initializeReviewTask(reviewTask);
     reviewTask.rename(MEMORY_REVIEW_TASK_NAME);
@@ -452,6 +456,7 @@ export class MemoryReviewQueue {
                 );
                 if (reviewTask) {
                     await reviewTask.waitUntilFinished(undefined, true);
+                    await this.options.onReviewFinished?.(reviewTask);
                 }
             } catch (err) {
                 logger.warn(`memory review task failed: ${err}`);

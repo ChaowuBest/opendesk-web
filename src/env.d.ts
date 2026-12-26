@@ -75,8 +75,27 @@ declare module 'search-index';
 declare module 'proper-lockfile' {
     const lockfile: {
         lockSync(file: string, options?: { realpath?: boolean; stale?: number }): () => void;
+        lock(
+            file: string,
+            options?: {
+                realpath?: boolean;
+                stale?: number;
+                retries?: { retries: number; factor: number; minTimeout: number; maxTimeout: number };
+            }
+        ): Promise<() => Promise<void>>;
     };
     export default lockfile;
+}
+
+/**
+ * exif-parser 未提供类型声明文件，只用到 tags.Orientation；
+ * 其余字段按 any 处理，避免为局部用法臆造类型。
+ */
+declare module 'exif-parser' {
+    const parser: {
+        create(input: Buffer): { parse(): { tags: Record<string, unknown> } };
+    };
+    export default parser;
 }
 
 /**

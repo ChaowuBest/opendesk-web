@@ -42,6 +42,19 @@ function taskFilePath(taskId: string): string {
     return path.join(tempRootDir as string, 'tasks', `${taskId}.json`);
 }
 
+/** 观察定时器实际触发的清理 Promise；推进假时钟并不会等待真实读盘。 */
+function observeIdlePrune(manager: TaskManagerState): () => Promise<void> {
+    const prune = jest.spyOn(
+        manager as unknown as { pruneIdleWaitingTasks(tasks: TaskState[], now: number): Promise<void> },
+        'pruneIdleWaitingTasks'
+    );
+    return async () => {
+        expect(prune).toHaveBeenCalled();
+        await Promise.all(prune.mock.results.map(({ value }) => value));
+        prune.mockClear();
+    };
+}
+
 /** 直接读取私有重字段，避免触发 chat_context / extensions getter 的惰性回读。 */
 function rawMessages(task: TaskState): unknown[] {
     return (task as unknown as { _chat_context: ChatContext })._chat_context.messages;
@@ -321,7 +334,8 @@ describe('desktop task memory sweep', () => {
         expect(onReleased.mock.calls).toEqual([[first.task_id], [second.task_id]]);
     });
 
-    test('prunes empty waiting tasks on the idle sweep and after their last view disconnects', () => {
+    test('prunes empty waiting tasks on the idle sweep and after their last view disconnects', async () => {
+        const waitForIdlePrune = observeIdlePrune(manager);
         const idle = manager.createTask();
         const closed = manager.createTask(undefined, { background: true });
         const named = manager.createTask();
@@ -335,10 +349,11 @@ describe('desktop task memory sweep', () => {
         expect(manager.requestTaskMemoryRelease(closed)).toBe(false);
         stopSweeps.push(manager.startTaskMemorySweep());
 
-        jest.advanceTimersByTime(sweepInterval - 1);
+        await jest.advanceTimersByTimeAsync(sweepInterval - 1);
         named.recordTaskViewHeartbeat(liveView);
         expect(manager.peekTask(idle.task_id)).toBe(idle);
-        jest.advanceTimersByTime(1);
+        await jest.advanceTimersByTimeAsync(1);
+        await waitForIdlePrune();
 
         expect(manager.getTaskList().map((task) => task.task_id)).toEqual(
             [named, withInput, withHistory].map((task) => task.task_id)
@@ -347,7 +362,44 @@ describe('desktop task memory sweep', () => {
         expect(fs.existsSync(taskFilePath(closed.task_id))).toBe(false);
     });
 
-    test('keeps a locked waiting task visible with its artifacts until idle pruning can retry', () => {
+    test('a task reopened while its idle prune is reading is not deleted', async () => {
+        const waitForIdlePrune = observeIdlePrune(manager);
+        const task = manager.createTask();
+        manager.saveSync();
+        const file = taskFilePath(task.task_id);
+        const readFile = fs.promises.readFile.bind(fs.promises);
+        let releaseRead: () => void = () => {};
+        const gate = new Promise<void>((resolve) => {
+            releaseRead = resolve;
+        });
+        const readStarted = Promise.withResolvers<void>();
+        jest.spyOn(fs.promises, 'readFile').mockImplementation((async (target: unknown, options: unknown) => {
+            const result = await readFile(target as Parameters<typeof readFile>[0], options as never);
+            if (target === file) {
+                readStarted.resolve();
+                await gate;
+            }
+            return result;
+        }) as typeof fs.promises.readFile);
+
+        stopSweeps.push(manager.startTaskMemorySweep());
+        await jest.advanceTimersByTimeAsync(sweepInterval);
+        await readStarted.promise;
+
+        // 清理已判定「可删」并在读盘途中：此时用户重新打开了这个任务
+        try {
+            attachView(task);
+        } finally {
+            releaseRead();
+            await waitForIdlePrune();
+        }
+
+        expect(manager.peekTask(task.task_id)).toBe(task);
+        expect(fs.existsSync(file)).toBe(true);
+    });
+
+    test('keeps a locked waiting task visible with its artifacts until idle pruning can retry', async () => {
+        const waitForIdlePrune = observeIdlePrune(manager);
         const task = manager.createTask();
         manager.saveSync();
         const taskFile = taskFilePath(task.task_id);
@@ -360,14 +412,17 @@ describe('desktop task memory sweep', () => {
             unlink(file);
         });
         try {
-            jest.advanceTimersByTime(sweepInterval);
+            await jest.advanceTimersByTimeAsync(sweepInterval);
+            await waitForIdlePrune();
+            expect(busy).toHaveBeenCalledWith(taskFile);
             expect(manager.getTaskList().map((entry) => entry.task_id)).toContain(task.task_id);
             expect(fs.readFileSync(artifact, 'utf8')).toBe('draft artifact');
         } finally {
             busy.mockRestore();
         }
 
-        jest.advanceTimersByTime(sweepInterval);
+        await jest.advanceTimersByTimeAsync(sweepInterval);
+        await waitForIdlePrune();
         expect(manager.peekTask(task.task_id)).toBeUndefined();
         expect(fs.existsSync(taskFile)).toBe(false);
         expect(fs.existsSync(artifact)).toBe(false);
@@ -452,36 +507,40 @@ describe('desktop task memory sweep', () => {
         expect(TaskManagerState.load()?.getTask(waiting.task_id)?.chat_context.messages).toHaveLength(1);
     });
 
-    test('reads pruning candidates outside the lock and skips a changed file', () => {
+    test('reads pruning candidates outside the lock and skips a changed file', async () => {
+        const waitForIdlePrune = observeIdlePrune(manager);
         const task = manager.createTask();
         manager.saveSync();
         const file = taskFilePath(task.task_id);
         const lock = `${taskFilePath('task_list')}.lock`;
-        const readFile = fs.readFileSync.bind(fs);
+        const readFile = fs.promises.readFile.bind(fs.promises);
         const readDuringLock: boolean[] = [];
-        jest.spyOn(fs, 'readFileSync').mockImplementation((target, options) => {
-            const result = readFile(target, options);
+        jest.spyOn(fs.promises, 'readFile').mockImplementation((async (target: unknown, options: unknown) => {
+            const result = await readFile(target as Parameters<typeof readFile>[0], options as never);
             if (target === file) {
                 readDuringLock.push(fs.existsSync(lock));
                 fs.appendFileSync(file, '\n');
             }
             return result;
-        });
+        }) as typeof fs.promises.readFile);
 
         stopSweeps.push(manager.startTaskMemorySweep());
-        jest.advanceTimersByTime(sweepInterval);
+        await jest.advanceTimersByTimeAsync(sweepInterval);
+        await waitForIdlePrune();
         expect(readDuringLock).toEqual([false]);
         expect(manager.peekTask(task.task_id)).toBe(task);
         expect(fs.existsSync(file)).toBe(true);
     });
 
     test('a saved draft in another host keeps an empty task reopenable without pinning its memory', async () => {
+        const waitForIdlePrune = observeIdlePrune(manager);
         const waiting = manager.createTask();
         manager.saveSync();
         const other = TaskManagerState.load()!;
         await other.setTaskDraftPresence(waiting.task_id, true);
         stopSweeps.push(manager.startTaskMemorySweep());
-        jest.advanceTimersByTime(sweepInterval);
+        await jest.advanceTimersByTimeAsync(sweepInterval);
+        await waitForIdlePrune();
 
         expect(manager.peekTask(waiting.task_id)).toBe(waiting);
         expect(waiting._fullyLoaded).toBe(false);
@@ -489,14 +548,17 @@ describe('desktop task memory sweep', () => {
 
         stopSweeps.pop()?.();
         const restarted = TaskManagerState.load()!;
+        const waitForRestartedIdlePrune = observeIdlePrune(restarted);
         stopSweeps.push(restarted.startTaskMemorySweep());
         await other.setTaskDraftPresence(waiting.task_id, true, 'application');
         await other.reconcileTaskDrafts([]);
-        jest.advanceTimersByTime(sweepInterval);
-        expect(restarted.peekTask(waiting.task_id)).toBeDefined();
+        await jest.advanceTimersByTimeAsync(sweepInterval);
+        await waitForRestartedIdlePrune();
+        expect(restarted.peekTask(waiting.task_id)?._fullyLoaded).toBe(false);
 
         await other.reconcileTaskDrafts([], 'application');
-        jest.advanceTimersByTime(sweepInterval);
+        await jest.advanceTimersByTimeAsync(sweepInterval);
+        await waitForRestartedIdlePrune();
         expect(restarted.peekTask(waiting.task_id)).toBeDefined();
         expect(fs.existsSync(taskFilePath(waiting.task_id))).toBe(true);
     });
@@ -527,35 +589,40 @@ describe('desktop task memory sweep', () => {
         expect(protect).toHaveBeenCalledTimes(1);
     });
 
-    test('idle pruning updates the index without synchronously writing another dirty task', () => {
+    test('idle pruning updates the index without synchronously writing another dirty task', async () => {
+        const waitForIdlePrune = observeIdlePrune(manager);
         const empty = manager.createTask();
         const unrelated = finish(manager.createTask());
         unrelated.rename('still dirty');
         const snapshot = jest.spyOn(unrelated, 'toJSON');
         stopSweeps.push(manager.startTaskMemorySweep());
-        jest.advanceTimersByTime(sweepInterval);
+        await jest.advanceTimersByTimeAsync(sweepInterval);
+        await waitForIdlePrune();
         expect(manager.peekTask(empty.task_id)).toBeUndefined();
         expect(snapshot).not.toHaveBeenCalled();
         expect(unrelated._dirty).toBe(true);
     });
 
-    test('idle pruning skips a contended index lock without blocking the event loop', () => {
+    test('idle pruning skips a contended index lock without blocking the event loop', async () => {
+        const waitForIdlePrune = observeIdlePrune(manager);
         const empty = manager.createTask();
         manager.saveSync();
         const lock = path.join(tempRootDir!, 'tasks', 'task_list.json.lock');
         const wait = jest.spyOn(Atomics, 'wait');
         stopSweeps.push(manager.startTaskMemorySweep());
-        jest.advanceTimersByTime(sweepInterval - 1);
+        await jest.advanceTimersByTimeAsync(sweepInterval - 1);
         fs.mkdirSync(lock);
         fs.utimesSync(lock, new Date(), new Date());
         try {
-            jest.advanceTimersByTime(1);
+            await jest.advanceTimersByTimeAsync(1);
+            await waitForIdlePrune();
             expect(wait).not.toHaveBeenCalled();
             expect(manager.peekTask(empty.task_id)).toBe(empty);
         } finally {
             if (fs.existsSync(lock)) fs.rmdirSync(lock);
         }
-        jest.advanceTimersByTime(sweepInterval);
+        await jest.advanceTimersByTimeAsync(sweepInterval);
+        await waitForIdlePrune();
         expect(manager.peekTask(empty.task_id)).toBeUndefined();
     });
 
@@ -1438,7 +1505,9 @@ describe('desktop task memory sweep', () => {
         stopSweeps.push(restarted.startTaskMemorySweep());
         jest.spyOn(GlobalState, 'getInstance').mockReturnValue({ taskManagerState: restarted } as GlobalState);
 
-        expect(FileTrashApplication.prototype.getTaskContext(original.task_id)?.last_user_message).toBe('saved prompt');
+        expect((await FileTrashApplication.prototype.getTaskContext(original.task_id))?.last_user_message).toBe(
+            'saved prompt'
+        );
         await jest.advanceTimersByTimeAsync(sweepInterval);
         expect(restarted.peekTask(original.task_id)?._fullyLoaded).toBe(false);
     });

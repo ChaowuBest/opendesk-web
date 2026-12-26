@@ -22,7 +22,12 @@ import { listGatewayListenHostOptions } from '../applications/devicemgr/common.j
 import { modelAuthService } from '../applications/modelauth/service.js';
 import { initializePluginHost } from '../applications/pluginmgr/index.js';
 import { getRendererSettings, getSettingsForSave } from '../applications/settings/renderer-snapshot.js';
-import { importQuickPassConfiguration, saveSettingObject } from '../applications/settings/service.js';
+import {
+    completeAgentMigration,
+    importQuickPassConfiguration,
+    saveModelSettings,
+    saveSettingObject
+} from '../applications/settings/service.js';
 import { scanSupportedShells } from '../applications/terminal/scan.js';
 import { TelemetryOperation, TelemetryOperationRegistry } from '../telemetry/operation.js';
 import { PROVIDER_TEMPLATES } from '../tui/components/config/providers.js';
@@ -147,6 +152,14 @@ export function registerSettingHandlers(channel: ServerChannel, handlerOptions?:
         // setting:changed 广播由 Setting.afterSetDataCallbacks 统一负责（含 resolved_locale），
         // 这里不再重复广播，避免每个 renderer 窗口每次保存收到两遍。
         return result.status === 'ok' ? { ...result, data: rendererSettingsSnapshot(result.data) } : result;
+    });
+    register('setting:updateModelSettings', async (_event, change) => {
+        const result = await saveModelSettings(change, { getPreferredSystemLanguages });
+        return result.status === 'ok' ? { ...result, data: rendererSettingsSnapshot(result.data) } : result;
+    });
+    register('setting:completeAgentMigration', async (_event, input) => {
+        const result = await completeAgentMigration(input);
+        return result.status === 'ok' ? { ...result, data: { status: 'ok' as const } } : result;
     });
     register('quickpass:import', async (_event, quickpass) => {
         return importQuickPassConfiguration(quickpass, {

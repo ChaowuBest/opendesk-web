@@ -79,7 +79,7 @@ import fs from 'fs';
 import { SkillRegistry, makeSkillDirectoryReadable } from '../skill.js';
 import { FileReadStateCache } from './read-state.js';
 import { GlobalHooks, type Hooks } from '../hooks.js';
-import type { Participant } from '../types/index.js';
+import type { TaskOrigin } from '../types/participant.js';
 import { HarnessContext, type ExecutionHost } from '../security/harness.js';
 import { escapeGlobLiteralPath, type PermissionPromptProvider } from '../security/permission.js';
 import { TaskProfiler } from '../profiler.js';
@@ -109,6 +109,8 @@ import {
     serializeTaskForRender,
     deserializeTask,
     loadFullTaskData,
+    readTaskJsonAsync,
+    applyLoadedTaskJson,
     forkTask,
     type SimplifiedTaskSnapshot
 } from '../task/serializer.js';
@@ -371,6 +373,17 @@ export class TaskState {
     task_id: string = generateShortTaskId();
     parent_id: string | null = null;
     task_name: string | null = null;
+    codexImport?: {
+        sourceId: string;
+        sourcePath?: string;
+        project?: string;
+        modified?: number;
+        importedAt: string;
+        mode: 'full' | 'compact' | 'text';
+        sha256: string;
+        sourceParts?: number;
+        transcript: string;
+    };
     task_status: TaskStatus = 'waiting';
     /** Internal tasks are hidden from normal GUI task lists unless developer mode is enabled. */
     internal?: boolean;
@@ -412,6 +425,14 @@ export class TaskState {
     _lazySimplifiedJSON?: SimplifiedTaskSnapshot;
     /** 防止 ensureLoaded() 递归：applyTaskJson 中会访问 chat_context，此时 _fullyLoaded 尚为 false */
     private _loading: boolean = false;
+    /** 异步预读的任务 JSON：preloadFullData() 填充，ensureLoaded() 直接消费，省去同步解析大文件 */
+    private _preloadedTaskJson?: unknown;
+    /** 标记 _preloadedTaskJson 是否有效（JSON 原文可能是 null，不能用 undefined 判定） */
+    private _hasPreloadedTaskJson: boolean = false;
+    /** 预读单飞：并发打开同一任务时共用同一次读取，避免重复解析几十 MB 文件 */
+    private _preloadPromise?: Promise<void>;
+    /** 懒加载代次：unload() 回到壳状态时自增，使在途预读结果失效（避免把旧内容塞回新壳） */
+    private _lazyGeneration: number = 0;
     /** 任务数据文件已损坏（缺失或无法解析）。ensureLoaded() 降级时标记为 true。 */
     _corrupted: boolean = false;
     private _taskMemoryRetainers = 0;
@@ -647,8 +668,8 @@ export class TaskState {
     updated_at?: Date;
     total_elapsed_ms: number = 0;
     bookmark_path?: string;
-    /** Task origin - set for channel-initiated tasks to identify the source channel */
-    origin?: Participant;
+    /** Task origin - set for channel-initiated and automated tasks. */
+    origin?: TaskOrigin;
     /** Server/API session workspace. Persisted because harnessContext is runtime-only. */
     workspace?: string;
     /** OpenCode experimental workspace id when a compatible TUI attaches one. */
@@ -1137,6 +1158,42 @@ export class TaskState {
     }
 
     /**
+     * 异步预读完整任务 JSON（分片解析，不阻塞事件循环）。
+     *
+     * 供异步入口（打开任务、getFullTask）在调用同步的 ensureLoaded() 之前先预读，
+     * 使随后的 ensureLoaded() 直接消费已解析的对象，避免在主线程同步解析几十 MB 的任务文件。
+     * 预读失败时不抛错也不标记损坏，留给 ensureLoaded() 按原有路径降级。
+     */
+    async preloadFullData(): Promise<void> {
+        if (this._fullyLoaded) return;
+        if (this._hasPreloadedTaskJson) return;
+        const filePath = this._lazyFilePath;
+        if (!filePath) return;
+        if (this._preloadPromise) {
+            await this._preloadPromise;
+            return;
+        }
+        const generation = this._lazyGeneration;
+        const promise = readTaskJsonAsync(filePath)
+            .then((parsed) => {
+                // 预读期间任务可能已被加载/卸载/换了路径：只接受仍属同一代懒加载壳的结果，
+                // 否则会把旧文件内容塞进刚被保存并重新卸载的壳里（丢数据）
+                if (this._fullyLoaded || this._lazyFilePath !== filePath || this._lazyGeneration !== generation) return;
+                this._preloadedTaskJson = parsed;
+                this._hasPreloadedTaskJson = true;
+            })
+            .catch(() => {
+                // 读取/解析失败由 ensureLoaded() 统一走降级与告警
+            });
+        this._preloadPromise = promise;
+        try {
+            await promise;
+        } finally {
+            if (this._preloadPromise === promise) this._preloadPromise = undefined;
+        }
+    }
+
+    /**
      * 懒加载：如果任务仅从索引加载了元数据，此时从磁盘读取完整 JSON 文件，
      * 填充 chat_context 等重字段。多次调用安全（已加载时为 no-op）。
      */
@@ -1145,7 +1202,11 @@ export class TaskState {
         if (!this._lazyFilePath) return;
         this._loading = true;
         try {
-            loadFullTaskData(this, this._lazyFilePath);
+            if (this._hasPreloadedTaskJson) {
+                applyLoadedTaskJson(this, this._lazyFilePath, this._preloadedTaskJson);
+            } else {
+                loadFullTaskData(this, this._lazyFilePath);
+            }
         } catch (err) {
             logger.warn(
                 `failed to load full task data for ${this.task_id} from ${this._lazyFilePath}: ` +
@@ -1158,6 +1219,8 @@ export class TaskState {
             this._chat_context = new ChatContext();
         } finally {
             this._loading = false;
+            this._preloadedTaskJson = undefined;
+            this._hasPreloadedTaskJson = false;
         }
         this._fullyLoaded = true;
         this.lastTaskMemoryActivityAt = Date.now();
@@ -1277,6 +1340,11 @@ export class TaskState {
         this.profiler = null;
 
         // 4) 切回懒加载壳状态。
+        //    代次自增使在途的 preloadFullData() 结果失效（否则旧内容会被塞回这个新壳）。
+        this._lazyGeneration += 1;
+        this._preloadedTaskJson = undefined;
+        this._hasPreloadedTaskJson = false;
+        this._preloadPromise = undefined;
         this._lazyFilePath = taskFilePath;
         this._lazySimplifiedJSON = lazySimplifiedJSON;
         this._fullyLoaded = false;

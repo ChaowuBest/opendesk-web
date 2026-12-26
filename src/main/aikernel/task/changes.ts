@@ -10,12 +10,12 @@
  */
 
 import * as diff from 'diff';
-import path from 'path';
 import fs from 'fs';
-import { cleanPathInput } from '../../../utils/path.js';
+import type { FilePatchOperation } from '../../utils/file-patch.js';
+import { getFileChangeOperations } from './modified-files.js';
 import { normalizeLineEndings } from '../../../utils/string.js';
 import { Setting } from '../../utils/setting.js';
-import { AssistantMessage, ToolCall, ToolCallMessagePart } from '../messages.js';
+import type { AssistantMessage, ToolCallMessagePart } from '../messages.js';
 import type { TaskState } from '../states/tasks.js';
 
 // ═══════════════════ Interfaces ═══════════════════
@@ -59,6 +59,7 @@ export interface TaskChangesResult {
 export interface FileChangeOperation {
     toolName: string;
     args: Record<string, unknown>;
+    patch?: FilePatchOperation;
     fallbackEntry: FileChangeEntry;
 }
 
@@ -75,8 +76,7 @@ export interface FileChangeGroup {
  * 之前是 TaskState.getTaskChanges()。
  */
 export function getTaskChangesFromTask(task: TaskState): TaskChangesResult {
-    // 文件修改工具名（短名称，不含 toolset 前缀）
-    const FILE_MODIFY_TOOLS = new Set(['writeFile', 'editFile', 'searchReplace']);
+    const workspace = task.getWorkspace() || Setting.getInstance().getEffectiveWorkspace();
     const fileMap = new Map<string, FileChangeGroup>();
 
     for (const message of task.chat_context.messages) {
@@ -88,43 +88,21 @@ export function getTaskChangesFromTask(task: TaskState): TaskChangesResult {
             const tcPart = part as ToolCallMessagePart;
             const toolcalls = Array.isArray(tcPart.toolcalls) ? tcPart.toolcalls : [];
             for (const tc of toolcalls) {
-                if (!tc || typeof tc.tool_name !== 'string') continue;
-                // tc.tool_name 可能是完整限定名（如 "filemgr-writeFile"）或短名（"writeFile"）
-                const shortName = tc.tool_name.includes('-')
-                    ? tc.tool_name.slice(tc.tool_name.lastIndexOf('-') + 1)
-                    : tc.tool_name;
-                if (!FILE_MODIFY_TOOLS.has(shortName)) continue;
-                if (tc.status !== 'success') continue;
-
-                // 解析 args：优先使用 args_object，回退到解析 args_string
-                const rawArgs = resolveToolCallArgs(tc);
-                if (!rawArgs) continue;
-
-                // 统一在 LF 口径下做回放/反向回放：editFile 在 CRLF 文件上写回时会把结果还原成
-                // CRLF，而工具调用参数永远是 LF；只归一化文件内容而不归一化参数，反向回放仍然匹配
-                // 不到，会退化成片段 diff（行号从 1 开始，不是文件真实行号）。
-                const args = normalizeOperationArgs(rawArgs);
-
-                const entry = computeFileChangeEntry(shortName, args);
-                if (!entry) continue;
-
-                // Determine file path from args
-                const filePath = (args as any).path || (args as any).filePath || '';
-                if (!filePath) continue;
-
-                const normalizedPath = normalizeChangeFilePath(String(filePath), task);
-                if (!fileMap.has(normalizedPath.absolutePath)) {
-                    fileMap.set(normalizedPath.absolutePath, {
-                        displayPath: normalizedPath.displayPath,
-                        absolutePath: normalizedPath.absolutePath,
-                        operations: []
-                    });
+                for (const operation of getFileChangeOperations(tc, workspace)) {
+                    const { name, key, absolutePath, displayPath, patch } = operation;
+                    // 回放统一用 LF，避免 CRLF 文件只能显示片段行号。
+                    const args = patch ? operation.args : normalizeOperationArgs(operation.args);
+                    const fallbackEntry = patch
+                        ? buildHunkEntry(name, patch.hunks)
+                        : computeFileChangeEntry(name, args);
+                    if (!fallbackEntry) continue;
+                    let group = fileMap.get(key);
+                    if (!group) {
+                        group = { displayPath, absolutePath, operations: [] };
+                        fileMap.set(key, group);
+                    }
+                    group.operations.push({ toolName: name, args, patch, fallbackEntry });
                 }
-                fileMap.get(normalizedPath.absolutePath)!.operations.push({
-                    toolName: shortName,
-                    args,
-                    fallbackEntry: entry
-                });
             }
         }
     }
@@ -173,47 +151,28 @@ export function getTaskChangesFromTask(task: TaskState): TaskChangesResult {
 
 // ═══════════════════ Internal Helpers ═══════════════════
 
-/**
- * 解析工具调用参数：优先使用 args_object（内存中已解析），
- * 回退到解析 args_string（从磁盘加载的原始 JSON）。
- * 对压缩过的任务同样适用——compact 不会清除 args_string。
- */
-function resolveToolCallArgs(tc: ToolCall): Record<string, unknown> | undefined {
-    // 优先使用已解析的 args_object
-    if (
-        tc.args_object &&
-        typeof tc.args_object === 'object' &&
-        !Array.isArray(tc.args_object) &&
-        Object.keys(tc.args_object).length > 0
-    ) {
-        return tc.args_object as Record<string, unknown>;
+function replayPatch(content: string, operation: FilePatchOperation, reverse: boolean): string | undefined {
+    if (!operation.hunks.length) return undefined;
+    const patch = {
+        oldFileName: operation.path,
+        newFileName: operation.path,
+        oldHeader: undefined,
+        newHeader: undefined,
+        // unified diff 的零行区间指向前一行，jsdiff 的结构化补丁始终从当前行开始。
+        hunks: operation.hunks.map((hunk) => ({
+            ...hunk,
+            oldStart: hunk.oldStart + (hunk.oldLines === 0 ? 1 : 0),
+            newStart: hunk.newStart + (hunk.newLines === 0 ? 1 : 0),
+            lines: hunk.lines.filter(Boolean)
+        }))
+    };
+    try {
+        const result = diff.applyPatch(content, reverse ? diff.reversePatch(patch) : patch);
+        return result === false ? undefined : result;
+    } catch {
+        // 历史补丁格式不完整时沿用片段回退，避免影响同任务里的其他文件。
+        return undefined;
     }
-
-    // 回退：从 args_string 解析
-    if (typeof tc.args_string === 'string' && tc.args_string.trim().length > 0) {
-        try {
-            const parsed = JSON.parse(tc.args_string);
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                return parsed as Record<string, unknown>;
-            }
-        } catch {
-            // JSON 解析失败，可能是不完整的流式输出残留
-        }
-    }
-
-    return undefined;
-}
-
-function normalizeChangeFilePath(filePath: string, task: TaskState): { displayPath: string; absolutePath: string } {
-    const cleanedPath = cleanPathInput(filePath);
-    const displayPath = cleanedPath.replace(/\\/g, '/');
-    const workspace = task.getWorkspace() || Setting.getInstance().getEffectiveWorkspace();
-    const isAbsolute = path.isAbsolute(cleanedPath) || path.win32.isAbsolute(cleanedPath);
-    const absolutePath = (isAbsolute ? cleanedPath : path.resolve(workspace || process.cwd(), cleanedPath)).replace(
-        /\\/g,
-        '/'
-    );
-    return { displayPath, absolutePath };
 }
 
 function computeCumulativeFileChange(group: FileChangeGroup): FileChangeEntry | null | undefined {
@@ -274,6 +233,12 @@ function readChangeFileContent(filePath: string): string | undefined {
 function replayOperationsForward(group: FileChangeGroup): string | undefined {
     let content: string | undefined;
     for (const operation of group.operations) {
+        if (operation.patch) {
+            if (operation.patch.type === 'delete') content = '';
+            else if (operation.patch.type === 'create') content = replayPatch('', operation.patch, false);
+            else if (content !== undefined) content = replayPatch(content, operation.patch, false);
+            continue;
+        }
         if (operation.toolName === 'writeFile') {
             const next = (operation.args as any).content;
             if (typeof next !== 'string') {
@@ -307,6 +272,10 @@ function replayOperationsForward(group: FileChangeGroup): string | undefined {
 }
 
 function reverseFileChangeOperation(content: string, operation: FileChangeOperation): string | undefined {
+    if (operation.patch) {
+        if (operation.patch.type === 'create') return '';
+        return replayPatch(content, operation.patch, true);
+    }
     if (operation.toolName === 'writeFile') {
         const writtenContent = (operation.args as any).content;
         if (typeof writtenContent !== 'string') {
@@ -391,16 +360,20 @@ function buildDiffEntry(toolName: string, oldContent: string, newContent: string
     const patch = diff.structuredPatch('', '', oldContent, newContent, '', '', {
         context: 3
     });
+    return buildHunkEntry(toolName, patch.hunks);
+}
+
+function buildHunkEntry(toolName: string, source: diff.StructuredPatchHunk[]): FileChangeEntry {
     const hunks: DiffHunk[] = [];
     let addedCount = 0;
     let removedCount = 0;
 
-    for (const hunk of patch.hunks) {
+    for (const hunk of source) {
         let oldNum = hunk.oldStart;
         let newNum = hunk.newStart;
         const lines: DiffLine[] = [];
         for (const rawLine of hunk.lines) {
-            if (rawLine.startsWith('\\')) {
+            if (!/^[+ -]/.test(rawLine)) {
                 continue;
             }
             const op = rawLine[0];

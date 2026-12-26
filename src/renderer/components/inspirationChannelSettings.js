@@ -36,7 +36,7 @@ InspirationChannelSettings.registryChannelConfig = {
         urlInput: 'od-ic-channel-url'
     },
     api: {
-        list: 'listInspirationChannels',
+        list: 'listConfiguredInspirationChannels',
         add: 'addInspirationChannel',
         update: 'updateInspirationChannel',
         remove: 'deleteInspirationChannel',

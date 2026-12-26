@@ -120,7 +120,7 @@ export function registerWebExportHandlers(channel: ServerChannel): () => void {
 
     channel.handle('taskManager:exportTask', async (_event: ChannelEvent, taskId: unknown, filePath: unknown) => {
         const id = String(taskId ?? '');
-        const task = GlobalState.getInstance().taskManagerState.getTask(id);
+        const task = await GlobalState.getInstance().taskManagerState.getTaskAsync(id);
         if (task === undefined) {
             return { status: 'error', message: `task ${id} not found` };
         }
@@ -168,7 +168,7 @@ export function registerWebExportHandlers(channel: ServerChannel): () => void {
 
     channel.handle('taskManager:exportTaskJson', async (_event: ChannelEvent, taskId: unknown, filePath: unknown) => {
         const id = String(taskId ?? '');
-        const task = GlobalState.getInstance().taskManagerState.getTask(id);
+        const task = await GlobalState.getInstance().taskManagerState.getTaskAsync(id);
         if (task === undefined) {
             return { status: 'error', message: `task ${id} not found` };
         }

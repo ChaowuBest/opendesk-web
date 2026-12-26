@@ -20,7 +20,7 @@ import type { InboundChannelMessage } from './types.js';
 import type { ChannelMessageRouter } from './router.js';
 import type { ChannelInteractionService } from './interactions.js';
 import type { TaskState } from '../../aikernel/states/tasks.js';
-import type { Participant } from '../../aikernel/types/index.js';
+import { getDeliveryTarget, type Participant } from '../../aikernel/types/participant.js';
 import { logger } from '../../utils/logger.js';
 import { t as tLocal } from './locale/index.js';
 
@@ -166,9 +166,9 @@ async function switchSessionTask(
  */
 function isTaskVisibleInSession(task: TaskState, message: InboundChannelMessage, recipientId: string): boolean {
     if (message.chatType !== 'group') return true;
-    const origin = task.origin;
+    const origin = getDeliveryTarget(task.origin);
     return (
-        origin?.type === 'channel' &&
+        !!origin &&
         origin.channel === message.channelId &&
         origin.accountId === message.accountId &&
         origin.recipientId === recipientId

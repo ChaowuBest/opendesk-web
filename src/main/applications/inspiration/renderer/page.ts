@@ -10,7 +10,12 @@
  */
 
 import type { InspirationCase, InspirationCommunityCaseCard, InspirationLocalizedText } from '../common.js';
-import { INSPIRATION_PREVIEW_PARTITION, localizeInspirationText, OFFICIAL_INSPIRATION_CHANNEL_ID } from '../common.js';
+import {
+    INSPIRATION_PREVIEW_PARTITION,
+    isPluginInspirationChannelId,
+    localizeInspirationText,
+    OFFICIAL_INSPIRATION_CHANNEL_ID
+} from '../common.js';
 import type { CommunityDownloadState } from '../community.js';
 import type { InspirationChannelView } from '../channels.js';
 import { resolveInspirationInstallState, type InspirationInstallState } from '../catalog-common.js';
@@ -150,7 +155,9 @@ export class InspirationPage extends HTMLElement {
     private _settingUnsubscribe?: () => void;
     /** 灵感社区来源渠道列表（含禁用渠道，目录聚合时只用启用的）；渠道管理是可选增强，拉不到时保持空 */
     private _channels: InspirationChannelView[] = [];
-    private _channelsUnsubscribe?: () => void;
+    private _channelSubscriptions: (() => void)[] = [];
+    private _channelsRevision = 0;
+    private _communityRevision = 0;
 
     connectedCallback(): void {
         this.addEventListener('click', this._handleClick);
@@ -177,8 +184,10 @@ export class InspirationPage extends HTMLElement {
         this._downloadsUnsubscribe =
             window.inspirationAPI?.onDownloadsChanged?.((states) => this._handleDownloadsChanged(states)) ?? undefined;
         void this._subscribeChannels();
-        if (this._cases.length) this._render();
-        else void this._load();
+        if (this._cases.length) {
+            this._render();
+            void this._loadChannels(false, true);
+        } else void this._load();
     }
 
     disconnectedCallback(): void {
@@ -189,33 +198,36 @@ export class InspirationPage extends HTMLElement {
         this._settingUnsubscribe?.();
         this._downloadsUnsubscribe?.();
         this._downloadsUnsubscribe = undefined;
-        this._channelsUnsubscribe?.();
-        this._channelsUnsubscribe = undefined;
+        this._channelSubscriptions.forEach((unsubscribe) => unsubscribe());
+        this._channelSubscriptions = [];
         document.removeEventListener('fullscreenchange', this._handleFullscreenChange);
         this.removeEventListener('click', this._handleClick);
         this.removeEventListener('input', this._handleInput);
         this.removeEventListener('change', this._handleChange);
     }
 
-    /**
-     * 订阅渠道变更事件（设置界面增删/启停/改名来源后主进程广播）。
-     * registry 桥未暴露或订阅失败时静默跳过：来源页签不会实时刷新，但目录浏览不受影响。
-     */
+    /** 用户配置和插件生命周期都可能改变社区目录的来源。 */
     private async _subscribeChannels(): Promise<void> {
-        try {
-            const unsubscribe = await window.applicationRegistryAPI?.subscribeEvent?.(
-                'inspiration',
-                'channelsChanged',
-                () => void this._loadChannels(false)
-            );
-            if (!this.isConnected) {
-                unsubscribe?.();
-                return;
-            }
-            this._channelsUnsubscribe = unsubscribe;
-        } catch {
-            this._channelsUnsubscribe = undefined;
-        }
+        const subscriptions = this._channelSubscriptions;
+        await Promise.all(
+            [
+                ['inspiration', 'channelsChanged'],
+                ['pluginmgr', 'pluginsChanged']
+            ].map(async ([bundle, event]) => {
+                try {
+                    const unsubscribe = await window.applicationRegistryAPI?.subscribeEvent?.(
+                        bundle,
+                        event,
+                        () => void this._loadChannels(false, bundle === 'pluginmgr')
+                    );
+                    if (!unsubscribe) return;
+                    if (this._channelSubscriptions === subscriptions) subscriptions.push(unsubscribe);
+                    else unsubscribe();
+                } catch {
+                    // 无事件桥时仍能正常读取目录。
+                }
+            })
+        );
     }
 
     /** 按界面语言取文案；languages 为案例声明的支持语言，决定回退顺序 */
@@ -284,22 +296,30 @@ export class InspirationPage extends HTMLElement {
      * 拉取灵感社区来源渠道列表。初载（initial 为 true）只更新数据，由调用方继续加载流程；
      * 之后由 channelsChanged 事件触发：渠道增删/启禁会改变聚合目录的来源集合，重拉清单。
      */
-    private async _loadChannels(initial: boolean): Promise<void> {
+    private async _loadChannels(initial: boolean, onlyIfChanged = false): Promise<void> {
+        const revision = ++this._channelsRevision;
+        const previous = this._channels;
+        let next: InspirationChannelView[] | undefined;
         try {
             const channels = await window.applicationRegistryAPI?.callMainWorld?.(
                 'inspiration',
                 'listInspirationChannels'
             );
-            if (Array.isArray(channels)) this._channels = channels as InspirationChannelView[];
+            if (Array.isArray(channels)) next = [...channels] as InspirationChannelView[];
         } catch {
             // 渠道列表拉取失败：保留现有来源，目录浏览不受影响
         }
+        // 多次事件并发拉取时只采纳最后一次请求的结果，避免旧响应把渠道列表盖回旧值
+        if (revision !== this._channelsRevision) return;
+        if (next !== undefined) this._channels = next;
         if (initial || !this.isConnected) return;
+        if (onlyIfChanged && JSON.stringify(previous) === JSON.stringify(this._channels)) return;
         await this._loadCommunity();
     }
 
     /** 聚合所有启用来源渠道的社区清单；单个来源不可用（被删/网络失败）时不拖垮其他来源 */
     private async _fetchCommunity(): Promise<void> {
+        const revision = ++this._communityRevision;
         // 渠道列表为空（旧环境/桥未暴露）退回官方来源；undefined 在 IPC 层即按官方处理。
         // 渠道列表非空但全部禁用：用户显式关闭全部来源，目录退化为纯库视图，不拉任何清单。
         const enabled = this._channels.filter((channel) => channel.isEnabled);
@@ -314,7 +334,7 @@ export class InspirationPage extends HTMLElement {
                 }
             })
         );
-        this._community = batches.flat();
+        if (revision === this._communityRevision) this._community = batches.flat();
     }
 
     /** 拉取聚合社区清单并重绘；渠道变更后的目录刷新入口 */
@@ -325,6 +345,16 @@ export class InspirationPage extends HTMLElement {
     }
 
     private _render(): void {
+        // 上游来源被禁用/移除后，已打开的详情也要退出，避免本地副本或缓存条目继续露出
+        if (this._selected && !this._isInstalledCaseVisible(this._selected)) {
+            this._previewRevision += 1;
+            this._stopWebPreviewHeartbeat();
+            this._selected = null;
+            this._previewExpanded = false;
+        }
+        if (this._selectedCommunity && !this._isSourceChannelVisible(this._entryChannelId(this._selectedCommunity))) {
+            this._selectedCommunity = null;
+        }
         this.innerHTML = `<style>${inspirationCss}</style>${
             this._selected
                 ? this._renderDetail(this._selected)
@@ -385,32 +415,76 @@ export class InspirationPage extends HTMLElement {
     }
 
     /**
+     * 来源渠道是否仍可见（启用中）：无渠道桥（旧环境）没有来源信息，按可见处理。
+     * 上游社区被禁用或移除后，从该来源安装/缓存的内容都不应继续展示。
+     */
+    private _isSourceChannelVisible(channelId: string): boolean {
+        if (this._channels.length === 0) return true;
+        return this._channels.some((channel) => channel.id === channelId && channel.isEnabled);
+    }
+
+    /**
+     * 已安装案例是否进入目录：社区安装的案例（带 installedChannelId）只在其来源渠道仍启用时展示，
+     * 上游社区被禁用或移除后不再把本地副本当成本地内容露出；内置/手动导入案例无来源渠道，始终展示。
+     */
+    private _isInstalledCaseVisible(item: InstalledCase): boolean {
+        if (item.installedChannelId === undefined) return true;
+        return this._isSourceChannelVisible(item.installedChannelId);
+    }
+
+    /**
      * 目录卡片模型：本地已装案例（全量，不再按安装来源隔离）+ 各来源清单中未安装的条目。
-     * 同名案例（本地化标题一致）跨来源重复时只保留版本最高的一份；版本相同保留先出现的
-     * （已装案例与官方来源在前，与来源排序一致），避免同名案例在融合后的目录里重复占位。
+     * 非插件来源沿用同名案例（本地化标题一致）合并、版本高者优先；
+     * 插件仓库来源按「渠道 + 案例 id」独立保留：不同插件渠道的同名条目都能看到、
+     * 互不顶替，已装案例也按安装来源渠道区分。
      */
     private _mergedCardModels(): CardModel[] {
         const models: CardModel[] = [
-            ...this._cases.map((item) => ({ source: 'case' as const, item })),
+            ...this._cases
+                .filter((item) => this._isInstalledCaseVisible(item))
+                .map((item) => ({ source: 'case' as const, item })),
             // 已装的社区条目不重复展示；清单比本地新时与已装卡片并列显示（更新入口）
             ...this._community
                 .filter((entry) => this._installState(entry) !== 'installed')
                 .map((entry) => ({ source: 'community' as const, entry }))
         ];
-        const byTitle = new Map<string, CardModel>();
+        const byKey = new Map<string, CardModel>();
         for (const model of models) {
-            const source = model.source === 'case' ? model.item : model.entry;
             const version = model.source === 'case' ? model.item.version : model.entry.version;
-            const key = this._localize(source.title, source.languages).trim().toLocaleLowerCase();
-            const existing = byTitle.get(key);
+            const key = this._cardModelKey(model);
+            const existing = byKey.get(key);
             if (!existing) {
-                byTitle.set(key, model);
+                byKey.set(key, model);
                 continue;
             }
             const existingVersion = existing.source === 'case' ? existing.item.version : existing.entry.version;
-            if (version > existingVersion) byTitle.set(key, model);
+            if (version > existingVersion) byKey.set(key, model);
         }
-        return [...byTitle.values()];
+        return [...byKey.values()];
+    }
+
+    /** 卡片合并键：插件渠道按渠道与案例 id 独立，其余来源按本地化标题合并 */
+    private _cardModelKey(model: CardModel): string {
+        const channelId = model.source === 'case' ? model.item.installedChannelId : model.entry.channelId;
+        if (isPluginInspirationChannelId(channelId)) {
+            const caseId = model.source === 'case' ? model.item.id : model.entry.id;
+            return `channel:${channelId}:${caseId}`;
+        }
+        const source = model.source === 'case' ? model.item : model.entry;
+        const title = this._localize(source.title, source.languages).trim().toLocaleLowerCase();
+        return `title:${title}`;
+    }
+
+    /** 社区条目的来源渠道（历史数据/旧桥可能不带 channelId，按官方渠道兜底） */
+    private _entryChannelId(entry: { channelId?: string }): string {
+        return entry.channelId ?? OFFICIAL_INSPIRATION_CHANNEL_ID;
+    }
+
+    /** 按案例 id 与来源渠道定位社区条目：不同渠道同 id 条目互不串台 */
+    private _findCommunityEntry(id: string | undefined, channelId: string | undefined): CommunityEntry | undefined {
+        if (!id) return undefined;
+        const channel = channelId ?? OFFICIAL_INSPIRATION_CHANNEL_ID;
+        return this._community.find((item) => item.id === id && this._entryChannelId(item) === channel);
     }
 
     private _renderCards(): void {
@@ -471,13 +545,15 @@ export class InspirationPage extends HTMLElement {
         const item = card.source === 'case' ? card.item : card.entry;
         const title = this._localize(item.title, item.languages);
         const action = card.source === 'case' ? 'data-open' : 'data-community-open';
+        const channelAttr =
+            card.source === 'community' ? ` data-source-channel="${escapeHtml(this._entryChannelId(card.entry))}"` : '';
         return `<article class="inspiration-featured ${thumbnail ? 'has-thumbnail' : ''}">
             ${this._renderCover(item.category, title, thumbnail)}
             <div class="inspiration-featured-content">
                 <div class="inspiration-featured-meta"><span>${this._label('featuredCase')}</span>${this._label(`category.${item.category}`)}</div>
                 <h2>${escapeHtml(title)}</h2>
                 <p>${escapeHtml(this._localize(item.description, item.languages))}</p>
-                <button type="button" class="inspiration-featured-open" ${action}="${escapeHtml(item.id)}" aria-label="${this._label('viewCase')}: ${escapeHtml(title)}">${this._label('viewCase')}${ARROW}</button>
+                <button type="button" class="inspiration-featured-open" ${action}="${escapeHtml(item.id)}"${channelAttr} aria-label="${this._label('viewCase')}: ${escapeHtml(title)}">${this._label('viewCase')}${ARROW}</button>
             </div>
         </article>`;
     }
@@ -494,14 +570,15 @@ export class InspirationPage extends HTMLElement {
     }
 
     /** 社区清单预取的缩略图按案例 id 关联：已装案例封面继承清单缩略图，下载安装后首页卡片不丢图 */
-    private _communityThumbnail(id: string): string | undefined {
-        return this._community.find((entry) => entry.id === id)?.thumbnail;
+    private _communityThumbnail(id: string, channelId?: string): string | undefined {
+        const entry = this._findCommunityEntry(id, channelId) ?? this._community.find((item) => item.id === id);
+        return entry?.thumbnail;
     }
 
-    private _renderCaseCard(item: InspirationCase): string {
+    private _renderCaseCard(item: InstalledCase): string {
         return `<article class="inspiration-card" data-case-id="${escapeHtml(item.id)}">
             <button type="button" class="inspiration-card-open" data-open="${escapeHtml(item.id)}" aria-label="${escapeHtml(this._localize(item.title, item.languages))}">
-                ${this._renderCover(item.category, this._localize(item.title, item.languages), this._communityThumbnail(item.id))}
+                ${this._renderCover(item.category, this._localize(item.title, item.languages), this._communityThumbnail(item.id, item.installedChannelId))}
                 <div class="inspiration-card-body"><h2>${escapeHtml(this._localize(item.title, item.languages))}</h2><p>${escapeHtml(this._localize(item.description, item.languages))}</p></div>
             </button>
             <footer class="inspiration-card-footer"><span>${escapeHtml(this._localize(item.author.name, item.languages))}<span class="inspiration-dot">·</span>${this._label('artifactCount', { count: item.outputs.length })}</span><span class="inspiration-language-list">${this._renderLanguageBadges(item.languages)}</span><button type="button" class="inspiration-favorite ${this._favorites.has(item.id) ? 'active' : ''}" data-favorite="${escapeHtml(item.id)}" title="${this._label(this._favorites.has(item.id) ? 'unfavorite' : 'favorite')}" aria-label="${this._label(this._favorites.has(item.id) ? 'unfavorite' : 'favorite')}" aria-pressed="${this._favorites.has(item.id)}">${STAR}</button></footer>
@@ -509,8 +586,9 @@ export class InspirationPage extends HTMLElement {
     }
 
     private _renderCommunityCard(entry: InspirationCommunityCaseCard): string {
-        return `<article class="inspiration-card" data-case-id="${escapeHtml(entry.id)}">
-            <button type="button" class="inspiration-card-open" data-community-open="${escapeHtml(entry.id)}" aria-label="${escapeHtml(this._localize(entry.title, entry.languages))}">
+        const channel = escapeHtml(this._entryChannelId(entry));
+        return `<article class="inspiration-card" data-case-id="${escapeHtml(entry.id)}" data-source-channel="${channel}">
+            <button type="button" class="inspiration-card-open" data-community-open="${escapeHtml(entry.id)}" data-source-channel="${channel}" aria-label="${escapeHtml(this._localize(entry.title, entry.languages))}">
                 ${this._renderCover(entry.category, this._localize(entry.title, entry.languages), entry.thumbnail)}
                 <div class="inspiration-card-body"><h2>${escapeHtml(this._localize(entry.title, entry.languages))}</h2><p>${escapeHtml(this._localize(entry.description, entry.languages))}</p></div>
             </button>
@@ -521,13 +599,14 @@ export class InspirationPage extends HTMLElement {
     /** 社区条目的动作按钮：未装显示下载 / 可更新显示更新 / 下载中·安装中显示进度 / 已完成 / 失败重试 */
     private _renderDownloadAction(entry: InspirationCommunityCaseCard, installState: InspirationInstallState): string {
         const state = this._downloads.get(entry.id);
+        const channel = escapeHtml(this._entryChannelId(entry));
         if (!state) {
             const actionKey = installState === 'update-available' ? 'update' : 'download';
-            return `<button type="button" class="inspiration-text-button" data-community-download="${escapeHtml(entry.id)}">${this._label(actionKey)}</button>`;
+            return `<button type="button" class="inspiration-text-button" data-community-download="${escapeHtml(entry.id)}" data-source-channel="${channel}">${this._label(actionKey)}</button>`;
         }
         if (state.status === 'downloading' || state.status === 'installing') return this._renderDownloadProgress(state);
         if (state.status === 'done') return `<span>${this._label('installed')}</span>`;
-        return `<span class="inspiration-download-failed" role="alert">${this._label('downloadFailed')}</span><button type="button" class="inspiration-text-button" data-community-download="${escapeHtml(entry.id)}">${this._label('retry')}</button>`;
+        return `<span class="inspiration-download-failed" role="alert">${this._label('downloadFailed')}</span><button type="button" class="inspiration-text-button" data-community-download="${escapeHtml(entry.id)}" data-source-channel="${channel}">${this._label('retry')}</button>`;
     }
 
     private _renderDownloadProgress(state: CommunityDownloadState): string {
@@ -546,13 +625,14 @@ export class InspirationPage extends HTMLElement {
         // 详情页以本地已装版本为准：可更新条目显示当前版本，清单版本只在未安装时可见
         const version = installed ? installed.version : entry.version;
         const actionKey = installState === 'update-available' ? 'update' : 'download';
+        const channel = escapeHtml(this._entryChannelId(entry));
         const downloadArea = !state
-            ? `<button class="inspiration-button inspiration-primary" type="button" data-community-download="${escapeHtml(entry.id)}">${this._label(actionKey)}${ARROW}</button>`
+            ? `<button class="inspiration-button inspiration-primary" type="button" data-community-download="${escapeHtml(entry.id)}" data-source-channel="${channel}">${this._label(actionKey)}${ARROW}</button>`
             : state.status === 'downloading' || state.status === 'installing'
               ? this._renderDownloadProgress(state)
               : state.status === 'done'
                 ? `<span>${this._label('installed')}</span>`
-                : `<p class="inspiration-field-note" role="alert">${this._label('downloadFailed')}</p><button class="inspiration-button" type="button" data-community-download="${escapeHtml(entry.id)}">${this._label('retry')}</button>`;
+                : `<p class="inspiration-field-note" role="alert">${this._label('downloadFailed')}</p><button class="inspiration-button" type="button" data-community-download="${escapeHtml(entry.id)}" data-source-channel="${channel}">${this._label('retry')}</button>`;
         const title = escapeHtml(this._localize(entry.title, entry.languages));
         return `<section class="inspiration-detail">
             <header class="inspiration-detail-header"><button type="button" class="inspiration-back" data-back>${BACK}${this._label('back')}</button><div class="inspiration-detail-heading"><h1 class="inspiration-detail-title" title="${title}">${title}</h1><span class="inspiration-category-pill">${this._label(`category.${entry.category}`)}</span></div></header>
@@ -885,7 +965,7 @@ export class InspirationPage extends HTMLElement {
             this._render();
         }
         if (button.dataset.communityOpen) {
-            const entry = this._community.find((item) => item.id === button.dataset.communityOpen) || null;
+            const entry = this._findCommunityEntry(button.dataset.communityOpen, button.dataset.sourceChannel) || null;
             if (!entry) return;
             this._selectedCommunity = entry;
             this._render();
@@ -926,7 +1006,7 @@ export class InspirationPage extends HTMLElement {
         }
         if (button.dataset.inputFile && !this._launching) void this._chooseFile(button.dataset.inputFile);
         if (button.dataset.communityDownload) {
-            const entry = this._community.find((item) => item.id === button.dataset.communityDownload);
+            const entry = this._findCommunityEntry(button.dataset.communityDownload, button.dataset.sourceChannel);
             if (entry) void this._downloadCommunityCase(entry);
         }
         if (button.dataset.communityDelete && this._selected?.id === button.dataset.communityDelete) {

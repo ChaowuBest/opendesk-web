@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
+import { parseJsonChunkedAsync } from '../../utils/json-chunked-parse.js';
 import type { TaskManagerState } from './manager.js';
 import type { TaskState } from '../states/tasks.js';
 import { deserializeTaskData } from './serializer.js';
@@ -60,6 +61,8 @@ async function collectTaskArtifactFiles(taskId: string): Promise<TaskBundleArtif
     return files;
 }
 
+export const TASK_IMPORT_MAX_ATTEMPTS = 6;
+
 export async function importTaskEntries(
     entries: TaskImportEntry[],
     selectedIds: string[],
@@ -87,14 +90,13 @@ export async function importTaskEntries(
             }
         }
     }
-    const maxAttempts = 6;
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    for (let attempt = 0; attempt < TASK_IMPORT_MAX_ATTEMPTS; attempt++) {
         try {
             await manager.commitImportedTasks(prepareTasks());
             break;
         } catch (error) {
             if (!(error instanceof TaskTransferError)) throw new TaskTransferError('writeFailed', error);
-            if (!error.retryable || attempt === maxAttempts - 1) throw error;
+            if (!error.retryable || attempt === TASK_IMPORT_MAX_ATTEMPTS - 1) throw error;
             // The failed attempt has fully rolled back. Reuse the prepared IDs and
             // yield between attempts so the UI and other task updates can continue.
             await new Promise<void>((resolve) => setTimeout(resolve, Math.min(50 * 2 ** attempt, 400)));
@@ -153,7 +155,9 @@ export async function exportTaskBundle(
             if (task._corrupted) throw new TaskTransferError('invalidTask');
             if (!task._fullyLoaded && task._lazyFilePath) {
                 try {
-                    const fileJson = JSON.parse(await readFile(task._lazyFilePath, 'utf8'));
+                    const fileJson = (await parseJsonChunkedAsync(await readFile(task._lazyFilePath, 'utf8'))) as {
+                        task_id?: unknown;
+                    };
                     if (task._corrupted || fileJson.task_id !== id) throw new TaskTransferError('invalidTask');
                     if (!task._fullyLoaded) return deserializeTaskData(fileJson, manager).toJSON();
                 } catch (error) {

@@ -29,6 +29,34 @@ describe('embedBrowserUse/main', () => {
     });
 
     describe('BrowserManager', () => {
+        it('preserves host-only and domain cookie scopes when persisting sessions', async () => {
+            const sid = { name: 'sid', value: 'v1', path: '/app', secure: true, httpOnly: true };
+            const cookies = {
+                get: jest.fn(async () => [
+                    { ...sid, domain: 'app.example.test', hostOnly: true },
+                    { ...sid, domain: '.example.test', hostOnly: false }
+                ]),
+                set: jest.fn<Electron.Cookies['set']>().mockResolvedValue(undefined)
+            };
+            const previous = BrowserManager.browserSession;
+            BrowserManager['_browserSession'] = { cookies } as unknown as Electron.Session;
+            try {
+                await BrowserManager.persistSessionCookies();
+            } finally {
+                BrowserManager['_browserSession'] = previous;
+            }
+
+            expect(cookies.get).toHaveBeenCalledWith({ session: true });
+            const [[host], [domain]] = cookies.set.mock.calls;
+            expect(host).toMatchObject({
+                ...sid,
+                url: 'https://app.example.test/app',
+                expirationDate: expect.any(Number)
+            });
+            expect(host).not.toHaveProperty('domain');
+            expect(domain).toMatchObject({ ...sid, url: 'https://example.test/app', domain: '.example.test' });
+        });
+
         it('should create and retrieve controllers', () => {
             const ctrl = BrowserManager.getOrCreateController('test-1', null);
             expect(ctrl).toBeInstanceOf(BrowserController);

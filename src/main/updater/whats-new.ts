@@ -12,6 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isValidVersion } from '../utils/version.js';
+import { parseJsonChunkedAsync } from '../utils/json-chunked-parse.js';
 
 // 用户已预览过「版本更新内容」弹窗的版本号历史：只增不删。
 // 启动流程据此判定当前版本的更新内容是否需要展示，与自动更新升级流程解耦。
@@ -24,7 +25,7 @@ function seenFilePath(stateDirectory: string): string {
 export async function readWhatsNewSeen(stateDirectory: string): Promise<string[]> {
     const target = seenFilePath(stateDirectory);
     try {
-        const raw = JSON.parse(await fs.promises.readFile(target, 'utf8')) as { seen?: unknown };
+        const raw = (await parseJsonChunkedAsync(await fs.promises.readFile(target, 'utf8'))) as { seen?: unknown };
         if (!Array.isArray(raw.seen)) {
             // 形状不对视同损坏：清掉坏文件，当作从未预览过
             await fs.promises.rm(target, { force: true });

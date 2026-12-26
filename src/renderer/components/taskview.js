@@ -40,6 +40,7 @@ import {
 } from '../../main/applications/skillmgr/locale/renderer.js';
 import { renderReasoningMarkdown, renderSafeMarkdown } from '../utils/markdown.ts';
 import { DeferredTaskUpdateQueue } from '../utils/deferred-task-updates.ts';
+import { TaskMessageQueue } from '../utils/task-message-queue.js';
 import { taskInitialSubmissions } from '../utils/task-initial-submissions.js';
 import { submitTaskInput } from '../utils/submit-task-input.js';
 import { shouldReleaseTaskView, TASK_VIEW_BACKGROUND_RELEASE_MS } from '../utils/task-view-release.ts';
@@ -140,7 +141,6 @@ import {
 } from './workspaceFocusLayout.js';
 import { PANEL_FULLSCREEN_CHANGE_EVENT } from './panelFullscreen.js';
 import { listenForAgentInputRequests } from '../input/agentInputRequest.js';
-import { isSidebarCollapsed } from '../sidebarLayout.js';
 import {
     buildAssistantOutputItems,
     getDefaultExpanded,
@@ -149,6 +149,12 @@ import {
     normalizeGuiOutputMode,
     normalizeGuiReasonDisplayMode
 } from './taskview-output.js';
+import {
+    TURN_FILES_DISCLOSURE_KEY,
+    collectTurnReferencedFiles,
+    hasTurnReferencedFiles,
+    renderTurnReferencedFilesCard
+} from './taskview-turn-files.js';
 
 const DANGEROUS_TAGS = new Set(['STYLE', 'SCRIPT', 'LINK', 'META', 'IFRAME', 'OBJECT', 'EMBED', 'APPLET', 'BASE']);
 const BROWSER_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
@@ -168,6 +174,8 @@ const TASKVIEW_SMOOTH_SCROLL_FALLBACK_MS = 800;
 // 巨大会话 DOM 上反复全量重排。相比时间节流（旧 150ms），每次快照后下一帧即跟随
 // 到最新底部，消除"内容已增高但滚动未跟上"导致的滚动条 thumb 抖动。
 const PROCESS_INNER_SCROLL_BOTTOM_THRESHOLD_PX = 24;
+// 文件卡片默认最多展示的胶囊行数，超过后折叠并显示右上角的展开/收起按钮
+const TURN_FILES_COLLAPSED_LINES = 2;
 // 消息 hover 菜单在动作触发后的抑制：覆盖"提交 IPC → reload 重建历史 DOM"这段空窗，
 // 期间即使鼠标仍停在原位置也不会重新展开，避免用户重复点击同一个按钮。
 // 主路径是动作的 reload 完成后调用 _releaseMsgMenuSuppression 立刻解除；这里的超时
@@ -448,19 +456,10 @@ class TaskView extends HTMLElement {
             getDefaultPanelWidth: () => `${this._rightSidebarWidth || DEFAULT_RIGHT_SIDEBAR_WIDTH}px`,
             getMaxPanelWidth: () => this._getMaxRightSidebarWidth(),
             shouldSuppressAnimation: () => this._shouldSuppressIncrementalRender(),
-            collapseNavigation: () => {
+            setNavigationCollapsed: (mode, collapsed) => {
                 document.dispatchEvent(
                     new CustomEvent('sidebar-collapse-request', {
-                        detail: { collapsed: true, persist: false },
-                        bubbles: true
-                    })
-                );
-            },
-            isNavigationCollapsed: () => isSidebarCollapsed(),
-            expandNavigation: () => {
-                document.dispatchEvent(
-                    new CustomEvent('sidebar-collapse-request', {
-                        detail: { collapsed: false, persist: false },
+                        detail: { collapsed, persist: false, source: `${this.widget_id}:${mode}` },
                         bubbles: true
                     })
                 );
@@ -556,7 +555,7 @@ class TaskView extends HTMLElement {
         this._browserPipShowTimer = null;
         /** @type {number | null} 浏览器空闲销毁倒计时 */
         this._browserIdleTimer = null;
-        /** @type {Array<{id: string, message: string, attachedFilePaths: string[], attachedImages: string[], selectedModel?: string, reasoningEffort?: string}>} 消息队列 */
+        /** @type {Array<{id: string, message: string, attachedFilePaths: string[], attachedImages: string[]}>} 消息队列 */
         this.messageQueue = [];
         /** @type {Map<string, number>} */
         this._returnedInputOrder = new Map();
@@ -901,7 +900,11 @@ class TaskView extends HTMLElement {
         return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
     }
 
-    static buildMsgMetaRow(role, timestamp, messageId) {
+    _assistantMetaRow(timestamp, messageId) {
+        return TaskView.buildMsgMetaRow('assistant', timestamp, messageId, this.allowFork !== false);
+    }
+
+    static buildMsgMetaRow(role, timestamp, messageId, allowFork = true) {
         if (!timestamp) return '';
         const timeHtml = `<span class="od-msg-timestamp">${TaskView.formatRelativeTime(timestamp)}</span>`;
         // 没有真实消息 id 的占位回显（如待消费的 goal 补充消息）不提供消息操作：
@@ -920,7 +923,7 @@ class TaskView extends HTMLElement {
             const regenBtn = `<button class="od-msg-action-btn" type="button" data-action="regenerate" data-message-id="${escapedId}">${REGENERATE_ICON_SVG}<span class="od-msg-action-label">${regenLabel}</span></button>`;
             const continueBtn = `<button class="od-msg-action-btn" type="button" data-action="continue" data-message-id="${escapedId}" title="${continueHint}">${CONTINUE_FROM_HERE_ICON_SVG}<span class="od-msg-action-label">${continueLabel}</span></button>`;
             const forkBtn = `<button class="od-msg-action-btn" type="button" data-action="fork" data-message-id="${escapedId}">${FORK_ICON_SVG}<span class="od-msg-action-label">${forkLabel}</span></button>`;
-            menuHtml = `${copyBtn}${regenBtn}${continueBtn}${forkBtn}`;
+            menuHtml = `${copyBtn}${regenBtn}${continueBtn}${allowFork ? forkBtn : ''}`;
         } else {
             const editLabel = taskViewT('renderer.taskview.action.edit');
             const resendLabel = taskViewT('renderer.taskview.action.resend');
@@ -1455,7 +1458,8 @@ class TaskView extends HTMLElement {
         partIndex = -1,
         elapsedSeconds = null,
         expandedOverride,
-        disclosureKey = ''
+        disclosureKey = '',
+        startedAt = null
     ) {
         const text = rendered || '';
         const escaped = escapeHtml(text);
@@ -1464,14 +1468,20 @@ class TaskView extends HTMLElement {
         const stateClass = isStreaming ? 'reasoning-active' : 'reasoning-completed';
         const iconBreathClass = isStreaming ? ' reasoning-icon-breathing' : '';
         const streamingAttribute = isStreaming ? ` data-streaming-part-index="${partIndex}"` : '';
-        const timingAttribute = isStreaming ? ` data-reasoning-start="${Date.now()}"` : '';
+        // 优先使用后端 part.startedAt：全量重建/reload 时起点不随渲染时刻归零
+        const reasoningStart =
+            typeof startedAt === 'number' && Number.isFinite(startedAt) && startedAt > 0 ? startedAt : null;
+        const timingAttribute = isStreaming ? ` data-reasoning-start="${reasoningStart ?? Date.now()}"` : '';
         const disclosureAttribute = disclosureKey
             ? ` data-reasoning-disclosure-key="${escapeHtml(disclosureKey)}"`
             : '';
-        const timeText =
-            !isStreaming && elapsedSeconds != null
-                ? `（${formatReasoningElapsedTime(elapsedSeconds, TaskView.estimateTextTokensWeighted(rendered || ''))}）`
-                : '';
+        const timeText = isStreaming
+            ? reasoningStart != null
+                ? `（${formatReasoningElapsedTime(Math.max(0, Math.floor((Date.now() - reasoningStart) / 1000)), TaskView.estimateTextTokensWeighted(text || ''))}）`
+                : ''
+            : elapsedSeconds != null
+              ? `（${formatReasoningElapsedTime(elapsedSeconds, TaskView.estimateTextTokensWeighted(text || ''))}）`
+              : '';
         const expanded = typeof expandedOverride === 'boolean' ? expandedOverride : getDefaultExpanded(guiOutputMode);
 
         if (guiReasonDisplayMode === 'bubble') {
@@ -1964,7 +1974,16 @@ class TaskView extends HTMLElement {
             // 已完成渲染：否则历史折叠内容里的推理块会保持 reasoning-active 并重新启动
             // 每秒计时器（data-reasoning-start 被设置为当前时间），出现"早已完成的内容
             // 还在持续计时"。运行中消息（isRunning === true）才允许流式布局。
-            const streaming = options.isRunning === false ? false : entry.part?.streaming === true;
+            // getFullTask / assistant_replace 的 DTO 不带 streaming 字段：运行中消息末尾
+            // 带后端未固化起点 startedAt 的 reasoning part 同样按流式卡渲染以延续计时；
+            // 非末尾未固化 part（如 ACP 直接追加 tool part）不按流式处理。
+            const startedAt = entry.part?.startedAt;
+            const hasLiveStart =
+                entry.partIndex === options.lastPartIndex &&
+                typeof startedAt === 'number' &&
+                Number.isFinite(startedAt) &&
+                startedAt > 0;
+            const streaming = options.isRunning === false ? false : entry.part?.streaming === true || hasLiveStart;
             // reasoning 正文优先 content 字段（后端真实字段），text/rendered 为旧数据与
             // 历史兼容（rendered 对 reasoning 恒等于 content 的纯文本）
             const content = streaming
@@ -1981,7 +2000,8 @@ class TaskView extends HTMLElement {
                     : options.forceExpanded === true
                       ? true
                       : disclosureState?.get(disclosureKey),
-                disclosureKey
+                disclosureKey,
+                entry.part?.startedAt
             );
         }
         // 终端卡的开合态是纯字符串改写；非终端卡需要 DOM 解析，统一放到过程块级
@@ -2065,7 +2085,8 @@ class TaskView extends HTMLElement {
             headHtml,
             this._renderProcessEntries(item, messageId, disclosureState, {
                 isRunning: true,
-                compactBoundary: options.compactBoundary === true
+                compactBoundary: options.compactBoundary === true,
+                lastPartIndex: options.lastPartIndex
             }),
             tailHtml
         );
@@ -2082,8 +2103,9 @@ class TaskView extends HTMLElement {
         let label = taskViewT('renderer.taskview.output.status.thinkingPrefix');
         // target 是状态里可能频繁变化的部分（当前目标名），只有它和工具计数变化时才重播淡入
         let target = '';
-        // 思考态的起始时间按消息持久化：状态行随流式快照全量重建，起点必须跨渲染保持，
-        // 否则"已思考 xx 秒"每帧归零。切换到工具执行时清除。
+        // 思考态起点优先取后端 part.startedAt（该段思考真实开始时间），跨状态行全量重建、
+        // 切换 taskview reload 或视图实例重建均不变；Map 仅兜底未携带 startedAt 的数据，
+        // 切换到工具执行/等待态时清除。
         if (!this._reasoningStatusStartByMessage) {
             this._reasoningStatusStartByMessage = new Map();
         }
@@ -2108,11 +2130,12 @@ class TaskView extends HTMLElement {
         } else {
             // 思考态与工具态同构：label 为动词前缀，"深度思考"作为 target 段高亮，中间以空格分隔
             const now = Date.now();
-            let startTime = this._reasoningStatusStartByMessage.get(messageId);
-            if (!startTime) {
-                startTime = now;
-                this._reasoningStatusStartByMessage.set(messageId, startTime);
-            }
+            const partStartedAt =
+                typeof item.startedAt === 'number' && Number.isFinite(item.startedAt) && item.startedAt > 0
+                    ? item.startedAt
+                    : null;
+            const startTime = partStartedAt ?? this._reasoningStatusStartByMessage.get(messageId) ?? now;
+            this._reasoningStatusStartByMessage.set(messageId, startTime);
             target = `<code>${escapeHtml(taskViewT('renderer.taskview.output.status.thinkingKeyword'))}</code>`;
             reasoningStart = startTime;
             reasoningTime = taskViewT('renderer.taskview.output.status.thinkingTime', {
@@ -2208,8 +2231,11 @@ class TaskView extends HTMLElement {
      * 供运行中增量渲染找出公共前缀（见 _tryPatchAssistantOutputTail）。
      */
     _buildAssistantOutputRender(parts, options = {}) {
-        const normalizedParts = Array.isArray(parts) ? parts : [];
+        let normalizedParts = Array.isArray(parts) ? parts : [];
         const messageId = String(options.messageId || 'assistant');
+        if (!options.isRunning && this.formatAssistantParts) {
+            normalizedParts = this.formatAssistantParts(normalizedParts, this._historyMessages, messageId);
+        }
         // 只有挂载到任务视图的实时消息需要 item 锚点；历史/导出渲染保持原样输出
         const stampItemKeys = options.stampItemKeys === true;
         const showRunningDetails =
@@ -2268,7 +2294,8 @@ class TaskView extends HTMLElement {
                 const processOptions = {
                     isRunning: Boolean(options.isRunning),
                     compactBoundary: hasCompactBoundary,
-                    stampItemKey: stampItemKeys
+                    stampItemKey: stampItemKeys,
+                    lastPartIndex: normalizedParts.length - 1
                 };
                 if (runningProcessDetails) {
                     return this._renderRunningProcessDetails(item, messageId, options.disclosureState, processOptions);
@@ -2370,7 +2397,13 @@ class TaskView extends HTMLElement {
                 })
                 .join('');
         }
-        const output = `<div class="od-assistant-output-flow" data-output-mode="${guiOutputMode}" data-reason-display="${guiReasonDisplayMode}">${html}</div>`;
+        // 逻辑 turn 尾部的「本轮涉及的文件」卡片：只在终态渲染。运行中文件清单还在变化，
+        // 而运行中的增量计划（_recordAssistantOutputPlan）按 items 一一对应锚点，
+        // 计划外的新增节点不会被增量路径更新；定型快照（finalized / reload）才落卡片。
+        const turnFilesHtml = options.isRunning
+            ? ''
+            : this._renderTurnFilesCard(messageId, normalizedParts, options.disclosureState, options.historyIndex);
+        const output = `<div class="od-assistant-output-flow" data-output-mode="${guiOutputMode}" data-reason-display="${guiReasonDisplayMode}">${html}${turnFilesHtml}</div>`;
         const plan = {
             items: renderedItems,
             incremental: stampItemKeys && !completedProcessLayout && !hasCompactBoundary,
@@ -2383,6 +2416,214 @@ class TaskView extends HTMLElement {
         container.innerHTML = output;
         this._placeAssistantCompactBoundary(messageId, container);
         return { html: container.innerHTML, ...plan, incremental: false };
+    }
+
+    /**
+     * 收集 messageId 所在逻辑 turn 的全部 parts：同一逻辑 turn 内可有多条 assistant
+     * 消息（中间只夹渲染时被跳过的 internal user 等），文件清单必须跨整条 turn 汇总。
+     */
+    _collectLogicalTurnParts(index) {
+        const messages = this._historyMessages;
+        if (!Array.isArray(messages) || index < 0 || index >= messages.length) return null;
+        let start = index;
+        for (let i = index - 1; i >= 0; i -= 1) {
+            const message = messages[i];
+            if (!message) break;
+            if (!TaskView.isRenderableHistoryMessage(message)) continue;
+            if (message.role !== 'assistant') break;
+            start = i;
+        }
+        // 调用方已确认 index 是逻辑 turn 的最后一条可见 assistant 消息。
+        const parts = [];
+        for (let i = start; i <= index; i += 1) {
+            const message = messages[i];
+            if (message?.role === 'assistant' && Array.isArray(message.content)) parts.push(...message.content);
+        }
+        return parts.length > 0 ? parts : null;
+    }
+
+    /**
+     * 渲染逻辑 turn 末尾的「本轮涉及的文件」卡片。
+     * 数据来源：工具调用成功修改过的文件（modified_files）+ 正文中文件胶囊提及的文件。
+     * 只有逻辑 turn 的最后一条 assistant 消息才渲染卡片；合并链、逐条渲染、
+     * 实时定型快照与模式切换重渲染都走这里，落点始终一致。
+     */
+    _renderTurnFilesCard(messageId, fallbackParts, disclosureState, historyIndex) {
+        const index = historyIndex ?? this._getHistoryMessageIndexById(messageId);
+        let parts = fallbackParts;
+        if (index >= 0) {
+            if (this._isLogicallyConsecutiveAssistant(index)) return '';
+            const turnParts = this._collectLogicalTurnParts(index);
+            if (turnParts) parts = turnParts;
+        }
+        const files = collectTurnReferencedFiles(parts, {
+            workspace: this._taskWorkspace || '',
+            homePath: window.systemInfo?.homePath,
+            isWindows: window.systemInfo?.isWindows === true
+        });
+        if (!hasTurnReferencedFiles(files)) return '';
+        return renderTurnReferencedFilesCard(
+            files,
+            {
+                title: taskViewT('renderer.taskview.turnFiles.title'),
+                edited: taskViewT('renderer.taskview.turnFiles.edited'),
+                mentioned: taskViewT('renderer.taskview.turnFiles.mentioned'),
+                expand: taskViewT('renderer.taskview.turnFiles.expand'),
+                collapse: taskViewT('renderer.taskview.turnFiles.collapse'),
+                expandText: taskViewT('renderer.taskview.turnFiles.expandText'),
+                collapseText: taskViewT('renderer.taskview.turnFiles.collapseText'),
+                moreFiles: taskViewT('renderer.taskview.turnFiles.moreFiles', {
+                    count: files.edited.length + files.mentioned.length
+                })
+            },
+            { expanded: disclosureState?.get(TURN_FILES_DISCLOSURE_KEY) === true }
+        );
+    }
+
+    /**
+     * 同步文件卡片的折叠态：胶囊排版超过两行时才标记 is-collapsible（显示切换
+     * 按钮并默认折叠），两行以内完整展示、不出现切换按钮。
+     */
+    _syncTurnFilesCards(root) {
+        const cards = [...(root?.querySelectorAll?.('.od-turn-files') || [])];
+        if (cards.length > 0) TaskView.syncTurnFilesCards(cards);
+    }
+
+    /**
+     * 按实际排版行数判断文件卡片是否折叠。
+     *
+     * 用各胶囊的 top 坐标去重计行，而不是比总高度：胶囊按容器宽度换行，且「已编辑 /
+     * 提及」两个分组各占一行时总高本来就会超过两行胶囊，按高度判断会误判。
+     * 超出两行的胶囊打上 data-turn-files-row-hidden 由 CSS 隐藏（连同整组都被隐藏的
+     * 分组标签一起藏掉），避免用 max-height 裁剪把分组标题/胶囊从中间切断。
+     *
+     * 宽度没变时直接跳过：聊天区的尺寸观察器会在流式输出期间高频回调，而文件卡片
+     * 只有换行行数变化才需要重新判断，跳过可以避免每次回调都清标记重排一遍。
+     * 卡片不可见（视图在后台 display:none）时宽度为 0，不缓存、等重新显示后由
+     * markViewShown 再同步。
+     */
+    static syncTurnFilesCards(cards) {
+        // 读：先拿容器宽度，宽度没变的卡片不用重新测量
+        const pending = [];
+        for (const card of cards) {
+            const body = card?.querySelector?.('.od-turn-files-body');
+            if (!body) continue;
+            const width = body.clientWidth || 0;
+            if (width === 0) continue;
+            // 增量 morph 会把 data-turn-files-row-hidden 属性同步成新 HTML 里的样子
+            // （即没有该属性），此时宽度没变也必须重测一次，否则折叠态会失效
+            const rowsIntact =
+                !card.classList.contains('is-collapsible') ||
+                card.querySelector('.od-turn-files-chip[data-turn-files-row-hidden]') !== null;
+            if (card._turnFilesLayoutWidth === width && rowsIntact) continue;
+            pending.push({ card, body, width });
+        }
+        if (pending.length === 0) return;
+
+        // 写：清掉上一次的隐藏标记，让所有胶囊参与本次排版测量
+        const states = [];
+        for (const { card, body, width } of pending) {
+            const chips = [...card.querySelectorAll('.od-turn-files-chip')];
+            if (chips.length === 0) continue;
+            const groups = [...card.querySelectorAll('.od-turn-files-group')];
+            const more = card.querySelector('[data-turn-files-more]');
+            for (const chip of chips) chip.removeAttribute('data-turn-files-row-hidden');
+            for (const group of groups) group.removeAttribute('data-turn-files-row-hidden');
+            // 标记脱离文档流但保留可测宽度，不干扰胶囊换行。
+            if (more) {
+                body.appendChild(more);
+                more.classList.add('is-measuring');
+            }
+            states.push({ card, width, chips, groups, more });
+        }
+        if (states.length === 0) return;
+
+        // 读：一次布局下量出所有胶囊所在的行
+        for (const state of states) {
+            const rows = new Map();
+            for (const chip of state.chips) {
+                const rect = chip.getBoundingClientRect();
+                const top = Math.round(rect.top);
+                if (!rows.has(top)) rows.set(top, []);
+                rows.get(top).push({ chip, rect });
+            }
+            const lines = [...rows.values()];
+            state.overflowing = lines.length > TURN_FILES_COLLAPSED_LINES;
+            if (!state.overflowing) continue;
+            state.hidden = lines.slice(TURN_FILES_COLLAPSED_LINES).flat();
+            if (!state.more) continue;
+
+            // 只在最后一行腾位置。整行都放不下时，保留第一行，数量标记在 body 独占第二行。
+            const lastRow = lines[TURN_FILES_COLLAPSED_LINES - 1];
+            const container = lastRow[0].chip.parentElement;
+            const bounds = container.getBoundingClientRect();
+            const markerWidth = state.more.getBoundingClientRect().width;
+            const style = window.getComputedStyle?.(container);
+            const required = markerWidth + (parseFloat(style?.columnGap) || 0);
+            for (let i = lastRow.length - 1; i >= 0; i--) {
+                const { chip, rect } = lastRow[i];
+                const available = style?.direction === 'rtl' ? rect.left - bounds.left : bounds.right - rect.right;
+                if (!bounds.width || !markerWidth || available >= required) {
+                    state.anchor = chip;
+                    break;
+                }
+                state.hidden.push(lastRow[i]);
+            }
+        }
+
+        // 所有布局读取结束后再统一写入，避免在逐个试放标记时触发同步布局。
+        for (const { card, width, groups, overflowing, hidden, more, anchor } of states) {
+            more?.classList.remove('is-measuring');
+            card.classList.toggle('is-collapsible', overflowing);
+            if (!overflowing) {
+                if (card.classList.contains('is-expanded')) TaskView.setTurnFilesCardExpanded(card, false);
+            } else {
+                for (const { chip } of hidden) chip.setAttribute('data-turn-files-row-hidden', '');
+                if (anchor) anchor.insertAdjacentElement('afterend', more);
+                for (const group of groups) {
+                    if (!group.querySelector('.od-turn-files-chip:not([data-turn-files-row-hidden])')) {
+                        group.setAttribute('data-turn-files-row-hidden', '');
+                    }
+                }
+            }
+            card._turnFilesLayoutWidth = width;
+        }
+    }
+
+    /** 设置卡片展开/收起态，并同步切换按钮的 aria-expanded、文案与可见文字 */
+    static setTurnFilesCardExpanded(card, expanded) {
+        card.classList.toggle('is-expanded', expanded);
+        const toggle = card.querySelector('[data-turn-files-toggle]');
+        if (!toggle) return;
+        toggle.setAttribute('aria-expanded', String(expanded));
+        const label = taskViewT(
+            expanded ? 'renderer.taskview.turnFiles.collapse' : 'renderer.taskview.turnFiles.expand'
+        );
+        toggle.setAttribute('aria-label', label);
+        toggle.setAttribute('title', label);
+        // 按钮上的可见文字与 aria-label 是两套文案：后者更长，供读屏/悬浮提示使用
+        const text = toggle.querySelector('.od-turn-files-toggle-text');
+        if (text) {
+            text.textContent = taskViewT(
+                expanded ? 'renderer.taskview.turnFiles.collapseText' : 'renderer.taskview.turnFiles.expandText'
+            );
+        }
+    }
+
+    /** 点击卡片或右上角切换按钮：展开/收起，并把状态记入消息披露状态表 */
+    _handleTurnFilesClick(e) {
+        const card = e.target.closest?.('.od-turn-files');
+        if (!card) return;
+        // 文件胶囊点击是打开预览，不触发卡片折叠切换
+        if (e.target.closest('[data-open-preview]')) return;
+        if (!card.classList.contains('is-collapsible')) return;
+        // 拖选文本时不切换，避免选中卡片里的文件名时被折叠
+        if (TaskView._isSelectionInside(card)) return;
+        e.preventDefault();
+        TaskView.setTurnFilesCardExpanded(card, !card.classList.contains('is-expanded'));
+        const messageContent = card.closest('[id^="message-content-"]');
+        const messageId = messageContent?.id?.slice('message-content-'.length);
+        if (messageId) this._collectDisclosureState(messageId, messageContent);
     }
 
     _renderAssistantOutputHtml(parts, options = {}) {
@@ -2708,6 +2949,7 @@ class TaskView extends HTMLElement {
         const content = this._renderAssistantOutputHtml(assistant_message.content, {
             isRunning: Boolean(options.isRunning),
             messageId: assistant_message.message_id,
+            historyIndex: options.historyIndex,
             turnDurationMs: extractAssistantTurnDurationMs(assistant_message)
         });
         const usageHtml = isLast ? TaskView.formatUsageHtml(assistant_message.usage, this._modelContextSize) : '';
@@ -2723,11 +2965,7 @@ class TaskView extends HTMLElement {
         const metaRowHtml =
             options.isRunning === true
                 ? ''
-                : TaskView.buildMsgMetaRow(
-                      'assistant',
-                      getAssistantTurnEndTimestamp(assistant_message),
-                      assistant_message.message_id
-                  );
+                : this._assistantMetaRow(getAssistantTurnEndTimestamp(assistant_message), assistant_message.message_id);
         if (isLast && usageHtml) {
             // reload / 任务切回的历史重建：把实例级缓存的最近测速回填到胶囊上，
             // 速度信息在实例存续期内跨任务切换可见（不持久化，实例关闭即消失）。
@@ -2973,6 +3211,7 @@ class TaskView extends HTMLElement {
                     htmlParts.push(
                         this.renderAssistantMessage(merged, mergeChain.tailIndex === usageAssistantIdx, {
                             isRunning: false,
+                            historyIndex: mergeChain.tailIndex,
                             containerAttributes: 'data-merged-chain="true"'
                         })
                     );
@@ -2993,6 +3232,7 @@ class TaskView extends HTMLElement {
                 htmlParts.push(
                     this.renderAssistantMessage(message, i === usageAssistantIdx, {
                         isRunning: i === options.runningAssistantIdx,
+                        historyIndex: i,
                         containerAttributes: this._isLogicallyConsecutiveAssistant(i) ? 'data-continuation="true"' : ''
                     })
                 );
@@ -3106,6 +3346,7 @@ class TaskView extends HTMLElement {
         enhanceToolPreviewCards(historyContainer);
         renderMermaidBlocks(historyContainer);
         this._syncReasoningTimers(historyContainer);
+        this._syncTurnFilesCards(historyContainer);
         this._syncPendingGoalEditToArtifacts();
     }
 
@@ -3138,6 +3379,7 @@ class TaskView extends HTMLElement {
                     enhanceCodeBlocks(element);
                     enhanceToolPreviewCards(element);
                     renderMermaidBlocks(element);
+                    this._syncTurnFilesCards(element);
                 }
                 // 补载的历史消息若持有草稿，胶囊要一并挂回
                 this._restoreUserMessageDraftPills();
@@ -3322,6 +3564,7 @@ class TaskView extends HTMLElement {
         }
         const message = this._historyMessages[index];
         if (!message || message.role !== 'user') return;
+        if (progress.metadata) message.metadata = progress.metadata;
         if (!Array.isArray(message.content)) {
             message.content = [];
         }
@@ -3353,6 +3596,7 @@ class TaskView extends HTMLElement {
         }
         const message = this._historyMessages[index];
         if (!message || message.role !== 'user') return;
+        if (progress.metadata) message.metadata = progress.metadata;
         message.content = getRenderableUserParts(progress, progress.parts);
         if (progress.rawText) {
             message.rawText = progress.rawText;
@@ -3639,6 +3883,7 @@ class TaskView extends HTMLElement {
         // 定型后 DOM 结构不再变化，清掉已不存在的开合态 key
         if (!isRunning) this._pruneDisclosureState(progress.message_id, message_content);
         this._syncReasoningTimers(message_content);
+        this._syncTurnFilesCards(message_content);
         this._restoreProcessScrollFollowState(message_content, processScrollFollowState);
 
         const usageEl = message_container.querySelector('.message-usage');
@@ -3718,7 +3963,7 @@ class TaskView extends HTMLElement {
                     (typeof execution?.startAt === 'number' && execution.startAt) ||
                     this._lastAssistantCompletedAt ||
                     Date.now();
-                const metaRowHtml = TaskView.buildMsgMetaRow('assistant', ts, progress.message_id);
+                const metaRowHtml = this._assistantMetaRow(ts, progress.message_id);
                 if (metaRowHtml) {
                     const usageEl2 = message_container.querySelector('.message-usage');
                     if (usageEl2) {
@@ -4032,6 +4277,7 @@ class TaskView extends HTMLElement {
             TaskView._appendStreamCursor(message_content.querySelector(`[data-streaming-part-index="${partIndex}"]`));
         }
         this._syncReasoningTimers(message_content);
+        this._syncTurnFilesCards(message_content);
         this._restoreProcessScrollFollowState(message_content, processScrollFollowState);
 
         this._placeAssistantCompactBoundary(progress.message_id, message_content);
@@ -4158,7 +4404,7 @@ class TaskView extends HTMLElement {
             if (existingTimestampEl) {
                 existingTimestampEl.textContent = TaskView.formatRelativeTime(milestoneAt);
             } else {
-                const metaRowHtml = TaskView.buildMsgMetaRow('assistant', milestoneAt, progress.message_id);
+                const metaRowHtml = this._assistantMetaRow(milestoneAt, progress.message_id);
                 if (metaRowHtml) {
                     const usageEl2 = message_container.querySelector('.message-usage');
                     if (usageEl2) {
@@ -4229,6 +4475,9 @@ class TaskView extends HTMLElement {
     /** 视图重新可见时清除后台计时。 */
     markViewShown() {
         this._viewHiddenAt = 0;
+        // 视图在后台（display:none）期间渲染时布局尺寸为 0，文件卡片的溢出测量
+        // 会误判为不折叠；重新显示后补一次测量
+        this._syncTurnFilesCards(this.getHistoryContainer());
     }
 
     /**
@@ -4645,6 +4894,7 @@ class TaskView extends HTMLElement {
         this.forceScrollToEnd();
 
         try {
+            if (this.submissionContext) details = { ...details, ...this.submissionContext };
             await submitTaskInput(this.task_id, details);
             return true;
         } catch (error) {
@@ -4717,10 +4967,14 @@ class TaskView extends HTMLElement {
 
     async subscribeToTaskUpdates(connectionEpoch) {
         const taskId = this.task_id;
+        if (this.queueStore && !this._queueHandoff) {
+            await TaskMessageQueue.attach(this, connectionEpoch);
+            if (!this.isConnected || connectionEpoch !== this._connectionEpoch || this.subscription_id) return;
+        }
         try {
             const subscriptionId = await window.taskManagerAPI.subscribeTaskUpdate(
                 taskId,
-                this._taskUpdateHandler,
+                this._queueHandoff?.onProgress ?? this._taskUpdateHandler,
                 true
             );
             if (!this.isConnected || connectionEpoch !== this._connectionEpoch) {
@@ -4892,6 +5146,7 @@ class TaskView extends HTMLElement {
             this._snapshotTaskUpdateSequence = task_state.task_update_sequence;
             loadedSnapshot = true;
         } catch (error) {
+            if (this.hostHandlesLoadError) return;
             if (error.code === 'TASK_CORRUPTED') {
                 await showConfirmModal({
                     icon: 'fa-circle-exclamation',
@@ -4924,7 +5179,7 @@ class TaskView extends HTMLElement {
             // 被移除时 disconnectedCallback 会递增版本号，同样要派发，否则
             // 占位会一直挂到 openTask 侧的超时兜底才消失。
             if (version === this._reloadVersion || !this.isConnected) {
-                this.dispatchEvent(new CustomEvent('task-view-content-ready'));
+                this.dispatchEvent(new CustomEvent('task-view-content-ready', { detail: { loaded: loadedSnapshot } }));
             }
         }
     }
@@ -5419,6 +5674,7 @@ class TaskView extends HTMLElement {
                 inputWidget.setDisabled(true);
                 inputWidget.setStopMode(true, async () => {
                     const wasPaused = this._queueAutoSendPaused;
+                    const finish = this._queueHandoff?.begin();
                     this._manualStopPending = true;
                     this._queueAutoSendPaused = true;
                     try {
@@ -5447,6 +5703,7 @@ class TaskView extends HTMLElement {
                         console.error('Failed to stop task:', error);
                     } finally {
                         this._manualStopPending = false;
+                        finish?.();
                     }
                 });
             } else {
@@ -5469,14 +5726,14 @@ class TaskView extends HTMLElement {
      * @param {Object} detail 消息详情
      */
     addToMessageQueue(detail) {
+        // 模型、推理档位与执行节点都是任务级设置（切换时已分别通过 setTaskModel / setTaskExecutionNode
+        // 落到任务上），排队消息不再固化入队时的快照：否则 turn 中途改了任务设置，
+        // 队列消息发出时会把任务改回旧值。
         const queueItem = {
             id: crypto.randomUUID(),
             message: detail.message || '',
             attachedFilePaths: detail.attachedFilePaths || [],
-            attachedImages: detail.attachedImages || [],
-            selectedModel: detail.selectedModel,
-            reasoningEffort: detail.reasoningEffort,
-            selectedExecutionNodeId: detail.selectedExecutionNodeId
+            attachedImages: detail.attachedImages || []
         };
         this.messageQueue.push(queueItem);
         this._updateMessageQueuePanel();
@@ -5522,19 +5779,6 @@ class TaskView extends HTMLElement {
         for (const entry of [...this.pendingUserInputs, ...this.messageQueue]) {
             void this.removeFromMessageQueue(entry.id);
         }
-    }
-
-    /**
-     * 队列项发送时携带的执行节点字段。
-     * 引导输入（主进程 pending 队列）不记录执行节点选择，撤回后落回本地队列的条目天然缺这个字段；
-     * 而显式传 null 会被主进程当作「切回本地」并执行 setExecutionHost({type:'local'})，
-     * 把远端节点任务静默降级，故缺省时必须整个省掉该键。
-     * @param {Object} item 队列消息项
-     */
-    _executionNodePayload(item) {
-        return item.selectedExecutionNodeId === undefined
-            ? {}
-            : { selectedExecutionNodeId: item.selectedExecutionNodeId };
     }
 
     /** 将队列消息移动到指定位置，后续自动发送沿用此顺序。 */
@@ -5603,7 +5847,7 @@ class TaskView extends HTMLElement {
             const msgContainer = lastAssistantWrapper.querySelector('[id^="message-container-"]');
             if (msgContainer && !msgContainer.querySelector('.od-msg-meta-row')) {
                 const msgId = msgContainer.id.replace('message-container-', '');
-                const metaRowHtml = TaskView.buildMsgMetaRow('assistant', timestamp, msgId);
+                const metaRowHtml = this._assistantMetaRow(timestamp, msgId);
                 if (metaRowHtml) {
                     const usageEl = msgContainer.querySelector('.message-usage');
                     if (usageEl) {
@@ -5621,6 +5865,10 @@ class TaskView extends HTMLElement {
      * @param {string} id 消息 ID
      */
     async sendQueueMessageImmediately(id) {
+        return this._sendQueueMessageImmediately(id).finally(this._queueHandoff?.begin());
+    }
+
+    async _sendQueueMessageImmediately(id) {
         if (this._immediateQueueSending || this._queueEditInFlight) return;
         const pendingInput = this.pendingUserInputs.find((entry) => entry.id === id);
         if (pendingInput) {
@@ -5689,14 +5937,12 @@ class TaskView extends HTMLElement {
         }
 
         try {
-            const submissionId = this._queuedSubmissionIds.get(item);
+            const submissionId = this.queueStore ? item.id : this._queuedSubmissionIds.get(item);
             await window.taskManagerAPI.submitMessage(this.task_id, {
                 message: item.message,
                 attachedFilePaths: item.attachedFilePaths,
                 attachedImages: item.attachedImages,
-                selectedModel: item.selectedModel,
-                reasoningEffort: item.reasoningEffort,
-                ...this._executionNodePayload(item),
+                ...(item.submissionContext ?? this.submissionContext),
                 ...(submissionId ? { submissionId } : {}),
                 ...(item.returnedInputId ? { returnedInputId: item.returnedInputId } : {})
             });
@@ -5706,6 +5952,7 @@ class TaskView extends HTMLElement {
             // The backend may have accepted before a transport failure; retrying a returned ID is idempotent.
             if (!this.messageQueue.some((entry) => entry.id === id)) this.messageQueue.unshift(item);
             this._queueAutoSendPaused = true;
+            if (this.queueStore) item.sendFailed = true;
             this._updateMessageQueuePanel();
             console.error('Failed to submit queue message immediately:', error);
             // 即使失败了也要重置标志位，防止永久阻塞自动发送
@@ -5742,6 +5989,7 @@ class TaskView extends HTMLElement {
         // 撤回后要把消息放回原位，故记下前驱 id 作锚点：await 期间队列可能增删，下标会失效。
         const index = this.messageQueue.findIndex((entry) => entry.id === item.id);
         const previousId = index > 0 ? this.messageQueue[index - 1].id : null;
+        const finish = this._queueHandoff?.begin();
         this._queueEditInFlight = true;
         try {
             // Only move a persisted candidate to the composer after removing backend ownership.
@@ -5795,6 +6043,7 @@ class TaskView extends HTMLElement {
             inputWidget.focus();
         } finally {
             this._queueEditInFlight = false;
+            finish?.();
             // 编辑期间回合可能正好结束：状态迁移路径会因 _queueEditInFlight 跳过自动发送，
             // 这里补一次，否则队列里的消息要等下一次状态迁移才会发出。
             if (this.task_status !== 'running') void this._autoSendQueueMessages();
@@ -5806,6 +6055,7 @@ class TaskView extends HTMLElement {
      * 由订阅回调或 reload() 兜底在任务已经非 running 时调用。
      */
     async _autoSendQueueMessages() {
+        if (this.queueStore && (!this.isConnected || this._reloading)) return;
         if (this.messageQueue.length === 0 || this._queueAutoSendPaused || this._manualStopPending) return;
         if (this._replayingTaskUpdates || taskInitialSubmissions.has(this.task_id)) return;
         if (this.messageQueue[0].returnedInputId) return;
@@ -5813,6 +6063,7 @@ class TaskView extends HTMLElement {
         // 等待正在提交或编辑的消息交接完毕。
         if (this._immediateQueueSending || this._queueEditInFlight) return;
 
+        const finish = this._queueHandoff?.begin();
         const item = this.messageQueue.shift();
         this._immediateQueueSending = true;
         this._updateMessageQueuePanel();
@@ -5836,21 +6087,21 @@ class TaskView extends HTMLElement {
         this.forceScrollToEnd();
 
         try {
-            const submissionId = this._queuedSubmissionIds.get(item) ?? crypto.randomUUID();
+            const previous = this._queuedSubmissionIds.get(item);
+            const submissionId = previous ?? (this.queueStore ? item.id : crypto.randomUUID());
             this._queuedSubmissionIds.set(item, submissionId);
             await submitTaskInput(this.task_id, {
                 message: item.message,
                 attachedFilePaths: item.attachedFilePaths,
                 attachedImages: item.attachedImages,
-                selectedModel: item.selectedModel,
-                reasoningEffort: item.reasoningEffort,
-                ...this._executionNodePayload(item),
+                ...(item.submissionContext ?? this.submissionContext),
                 submissionId
             });
         } catch (error) {
             console.error('Failed to auto-submit queued message:', error);
             this.messageQueue.unshift(item);
             this._queueAutoSendPaused = true;
+            if (this.queueStore) item.sendFailed = true;
             this.task_status = 'stopped';
             this.emitTaskStatusChanged(this.task_status);
             this._syncArtifactsTaskStatus();
@@ -5860,6 +6111,7 @@ class TaskView extends HTMLElement {
             return;
         } finally {
             this._immediateQueueSending = false;
+            finish?.();
             this._updateMessageQueuePanel();
         }
         void this._autoSendQueueMessages();
@@ -5952,6 +6204,7 @@ class TaskView extends HTMLElement {
     _applyInputQueueState(state) {
         if (typeof state.stop_requested_by_user === 'boolean') {
             this._queueAutoSendPaused =
+                (this.queueStore && this.messageQueue.some((item) => item.sendFailed)) ||
                 this._manualStopPending ||
                 state.stop_requested_by_user ||
                 (state.task_status !== 'running' && (state.returned_user_inputs?.length || 0) > 0);
@@ -5983,6 +6236,7 @@ class TaskView extends HTMLElement {
         const inputId = crypto.randomUUID();
         const expectedTurnId = this._steeringTurnId;
         const retainInput = () => this.addToMessageQueue(detail);
+        const finish = this._queueHandoff?.begin();
         try {
             const goalResult = await this._handleRunningGoalInput(detail, { alertUnsupported: true });
             if (goalResult === 'submitted') return { status: 'ok' };
@@ -6023,6 +6277,8 @@ class TaskView extends HTMLElement {
                 error?.message || String(error)
             );
             return { status: 'error', code: 'delivery_error' };
+        } finally {
+            finish?.();
         }
     }
 
@@ -6951,6 +7207,10 @@ class TaskView extends HTMLElement {
                 turnDurationMs: renderState.turnDurationMs
             });
             if (messageContent.innerHTML !== outputHtml) {
+                // morph 可能替换或移除活跃思考块：先收尾旧计时器，避免游离节点每秒空转
+                messageContent
+                    .querySelectorAll('.reasoning-block-od.reasoning-active')
+                    .forEach((el) => TaskView.finalizeReasoningBlock(el));
                 TaskView.morphDomChildren(messageContent, outputHtml);
             }
             // 模式切换整体重排了 item 结构，旧的增量计划不再可用
@@ -6959,6 +7219,7 @@ class TaskView extends HTMLElement {
             enhanceToolPreviewCards(messageContent);
             renderMermaidBlocks(messageContent);
             this._syncReasoningTimers(messageContent);
+            this._syncTurnFilesCards(messageContent);
         }
 
         if (historyContainer) {
@@ -7054,6 +7315,10 @@ class TaskView extends HTMLElement {
                 stampItemKeys: true
             });
             if (messageContent.innerHTML !== outputHtml) {
+                // morph 可能替换或移除活跃思考块：先收尾旧计时器，避免游离节点每秒空转
+                messageContent
+                    .querySelectorAll('.reasoning-block-od.reasoning-active')
+                    .forEach((el) => TaskView.finalizeReasoningBlock(el));
                 TaskView.morphDomChildren(messageContent, outputHtml);
             }
             // 展开执行详情会换成 od-running-process-detail 结构，旧增量计划失效
@@ -7061,6 +7326,7 @@ class TaskView extends HTMLElement {
             enhanceCodeBlocks(messageContent);
             enhanceToolPreviewCards(messageContent);
             renderMermaidBlocks(messageContent, { defer: true });
+            this._syncReasoningTimers(messageContent);
             return;
         }
         const processToggle = e.target.closest('[data-process-toggle]');
@@ -7141,6 +7407,7 @@ class TaskView extends HTMLElement {
 
     _getFileTargetSidebar(filePath) {
         const sidebar = this._getRightSidebarEl();
+        if (!sidebar && this.fileTarget) return this.fileTarget;
         if (!sidebar?.shouldOpenInOfficeSplit?.(filePath)) this._forceExpandRightSidebar();
         return sidebar;
     }
@@ -7671,7 +7938,7 @@ class TaskView extends HTMLElement {
                         selected
                     );
                     this._syncInputTaskWorkspace();
-                    document.dispatchEvent(new CustomEvent('workspace-changed'));
+                    document.dispatchEvent(new CustomEvent('workspace-changed', { detail: { workspace: selected } }));
                 }
             };
             // 从任务状态获取 workspace
@@ -7716,7 +7983,7 @@ class TaskView extends HTMLElement {
                 selected
             );
             this._syncInputTaskWorkspace();
-            document.dispatchEvent(new CustomEvent('workspace-changed'));
+            document.dispatchEvent(new CustomEvent('workspace-changed', { detail: { workspace: selected } }));
         }
     }
 
@@ -8055,7 +8322,7 @@ class TaskView extends HTMLElement {
             this._handleRegenerateMessage(messageId);
         } else if (action === 'continue') {
             this._handleContinueFromMessage(messageId);
-        } else if (action === 'fork') {
+        } else if (action === 'fork' && this.allowFork !== false) {
             this._handleForkMessage(messageId);
         } else if (action === 'edit') {
             this._handleEditUserMessage(messageId);
@@ -8164,9 +8431,11 @@ class TaskView extends HTMLElement {
         }
         // 流式期间的消息可能尚未并入历史，退回 _assistantPartsByMessage 缓存（同样的 part 结构）
         const msgIdx = this._getHistoryMessageIndexById(messageId);
-        const contentParts =
+        let contentParts =
             msgIdx >= 0 ? this._historyMessages[msgIdx]?.content : this._assistantPartsByMessage.get(messageId);
         if (Array.isArray(contentParts)) {
+            if (this.formatAssistantParts)
+                contentParts = this.formatAssistantParts(contentParts, this._historyMessages, messageId);
             const textParts = contentParts.filter((p) => p && p.type === 'text' && p.text);
             const lastTextPart = textParts[textParts.length - 1];
             if (lastTextPart) {
@@ -8570,6 +8839,7 @@ class TaskView extends HTMLElement {
             }
             const content = message.content || [];
             await window.taskManagerAPI.submitMessage(this.task_id, {
+                ...this.submissionContext,
                 message:
                     message.rawText ||
                     content
@@ -8644,6 +8914,10 @@ class TaskView extends HTMLElement {
         // 添加预览打开按钮的点击事件监听（事件代理）
         this._handlePreviewOpenClick = this._handlePreviewOpenClick.bind(this);
         this.addEventListener('click', this._handlePreviewOpenClick);
+
+        // 文件卡片展开/收起（点击卡片或右上角切换按钮）
+        this._handleTurnFilesClick = this._handleTurnFilesClick.bind(this);
+        this.addEventListener('click', this._handleTurnFilesClick);
 
         // 添加 FileMessagePart 卡片三点菜单按钮的点击事件监听（事件代理）
         this._handleFileCardMenuClick = this._handleFileCardMenuClick.bind(this);
@@ -9018,6 +9292,8 @@ class TaskView extends HTMLElement {
         this._connectionEpoch += 1;
         this._reloadVersion += 1;
         this._reloading = false;
+        this._queueHandoff?.detach(this);
+        this._queueHandoff = null;
         this._snapshotTaskUpdateSequence = undefined;
         this._deferredTaskUpdates.clear();
         this._taskUpdateHandler = null;
@@ -9042,6 +9318,7 @@ class TaskView extends HTMLElement {
         this.removeEventListener('click', this._handleOpenFileClick);
         this.removeEventListener('click', this._handleSkillPillClick);
         this.removeEventListener('click', this._handlePreviewOpenClick);
+        this.removeEventListener('click', this._handleTurnFilesClick);
         this.removeEventListener('click', this._handleFileCardMenuClick);
         this.removeEventListener('contextmenu', this._handleFilePillContextMenu);
         this._dismissFilePillContextMenu();
@@ -9130,6 +9407,10 @@ class TaskView extends HTMLElement {
     }
 
     _renderEmbedded() {
+        const padding = this.fullWidthDock ? 'px-[30px]' : 'px-3';
+        const attrs = Object.entries(this.inputAttributes ?? {})
+            .map(([key, value]) => ` ${key}="${escapeHtml(value)}"`)
+            .join('');
         this.innerHTML = `
         <div class="bg-gray-30 h-full flex flex-col" data-agent-input-height-reference data-chat-find-scope tabindex="-1">
             <div class="relative flex-1 overflow-hidden min-h-0">
@@ -9165,13 +9446,13 @@ class TaskView extends HTMLElement {
                 </div>
             </div>
 
-            <permission-prompt id="task-${this.task_id}-permission" data-task-id="${this.task_id}" class="block px-3"></permission-prompt>
-            <ask-user-prompt id="task-${this.task_id}-ask-user" data-task-id="${this.task_id}" class="block px-3"></ask-user-prompt>
-            <exit-plan-mode-prompt id="task-${this.task_id}-exit-plan" data-task-id="${this.task_id}" class="block px-3"></exit-plan-mode-prompt>
+            <permission-prompt id="task-${this.task_id}-permission" data-task-id="${this.task_id}" class="block ${padding}"></permission-prompt>
+            <ask-user-prompt id="task-${this.task_id}-ask-user" data-task-id="${this.task_id}" class="block ${padding}"></ask-user-prompt>
+            <exit-plan-mode-prompt id="task-${this.task_id}-exit-plan" data-task-id="${this.task_id}" class="block ${padding}"></exit-plan-mode-prompt>
 
-            <div class="px-3 pb-3 pt-1 shrink-0">
+            <div class="${padding} pb-3 pt-1 shrink-0">
                 <message-queue-panel id="message-queue-panel"></message-queue-panel>
-                <agent-input id="task-${this.task_id}-input" hide-search />
+                <agent-input id="task-${this.task_id}-input" hide-search${attrs} />
             </div>
         </div>
         `;
@@ -9541,7 +9822,12 @@ class TaskView extends HTMLElement {
             this._historyResizeObserver = null;
         }
         if (typeof window.ResizeObserver === 'function') {
-            this._historyResizeObserver = new window.ResizeObserver(() => {
+            let lastHistoryWidth;
+            this._historyResizeObserver = new window.ResizeObserver(([entry] = []) => {
+                // 宽度变化会改变文件卡片的换行行数，重新判断是否需要折叠
+                const width = entry?.contentRect?.width;
+                if (width && width !== lastHistoryWidth) this._syncTurnFilesCards(chatHistory);
+                lastHistoryWidth = width;
                 if (this.auto_scrolling_to_bottom) {
                     this.tryScrollToEnd();
                 }

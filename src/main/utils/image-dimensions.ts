@@ -18,6 +18,8 @@
  * 是保守拒绝还是放行）。逻辑自 filemgr 的图片处理抽取，供多处共用。
  */
 
+import exifParser from 'exif-parser';
+
 export interface ImageDimensions {
     width: number;
     height: number;
@@ -255,4 +257,29 @@ export function readImageDimensions(input: Buffer, mimeType: string): ImageDimen
         default:
             return undefined;
     }
+}
+
+/**
+ * 读取 JPEG 的 EXIF Orientation（1~8）。没有 EXIF、不是 JPEG 或解析失败时返回 undefined。
+ *
+ * 直接复用 exif-parser（jimp 内部判定是否旋转用的同一个解析器），而不是自己再写一份
+ * TIFF 遍历：jimp 的 EXIF 自动旋转由它决定，两边必须是同一份判定，否则会出现
+ * 「解码分支旋转了、透传分支没识别到」的尺寸不一致。
+ */
+export function readJpegExifOrientation(input: Buffer): number | undefined {
+    try {
+        const orientation = exifParser.create(input).parse().tags.Orientation;
+        return typeof orientation === 'number' ? orientation : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * EXIF Orientation 5~8 表示图像需旋转 90°，展示方向的宽高与存储方向互换。
+ * 用精确整数比较而不是区间比较：jimp 的 switch 只匹配这 4 个整数值，6.5 这类非整数
+ * 不会触发旋转，区间判断会与 jimp 的实际行为不一致。
+ */
+export function exifOrientationSwapsDimensions(orientation: number | undefined): boolean {
+    return orientation === 5 || orientation === 6 || orientation === 7 || orientation === 8;
 }

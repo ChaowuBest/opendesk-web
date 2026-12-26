@@ -15,18 +15,24 @@ ci/
 ## 流程概览
 
 ```
-开发者提交/更新 PR
+开发者提交/更新 PR，或在 PR 下评论 test ci
        │
        ▼
 GitCode Webhook ──POST──▶ Jenkins (Generic Webhook Trigger)
        │
        ▼
 Jenkins Pipeline:
-  1. Notify Pending  → GitCode API: 设置 commit status = pending
-  2. Build           → git merge PR 到 main → npm install → npm run build
-  3. Test            → npm run test-cli
-  4. Post            → GitCode API: 设置 status = success/failure + PR 评论
+  1. Checkout  → 校验 PR 参数、更新 Git 缓存、检出 main
+  2. Prepare   → 检查环境、发送启动评论
+  3. Build     → 核对源提交 SHA、合并 PR、安装依赖、编译并归档 CLI
+  4. Test      → 文档检查、内置插件 ZIP 测试、LanceDB 存储测试、单元测试
+  5. Report    → 向 PR 回传构建结果及日志摘要
+  6. Cleanup   → 删除本次构建的独立工作区
 ```
+
+新建 PR、更新源分支代码或修改 PR 的目标分支时触发构建。仅修改标签、标题、描述或因其他 PR 合入导致目标分支前进时，不会自动重跑。
+
+如需重新验证，在 PR 下单独评论 `test ci`，忽略大小写和首尾空白。系统评论和其他评论不会触发构建。
 
 ## Jenkins 侧配置
 
@@ -36,30 +42,32 @@ Jenkins Pipeline:
 - 已安装以下插件：
     - **Generic Webhook Trigger Plugin** — 接收 GitCode Webhook
     - **Pipeline** — Pipeline 执行引擎（通常已预装）
+    - **Git**、**Credentials Binding** 和 **Timestamper** — 检出代码、绑定凭据和记录时间戳
 
 ### 步骤 1：配置 Node.js
 
-确保 Jenkins 节点上已安装 Node.js >= 18，并修改 Jenkinsfile 中的 `NODEJS_HOME` 指向实际安装路径。如果 `node` 已在系统 PATH 中，可删除 `NODEJS_HOME` 和 `PATH` 相关行。
+确保 Jenkins 节点上的 Node.js 版本满足 [package.json](../package.json) 的 `engines` 要求，并将 [Jenkinsfile](../Jenkinsfile) 中的 `NODEJS_HOME` 指向实际安装目录。
 
 ### 步骤 2：创建 Credentials
 
 1. 进入 **Manage Jenkins → Credentials → (global)**
 2. 点击 **Add Credentials**
 3. 类型选择 **Secret text**
-4. ID 填写 `gitcode-token`（必须与 Jenkinsfile 中 `credentials('gitcode-token')` 一致）
-5. Secret 填写你的 **GitCode Personal Access Token**
-    - Token 需要 `projects` 权限（读写仓库状态、评论）
+4. 分别创建以下两个 ID 的凭据：
+    - `gitcode-api-token` 用于拉取目标分支和 PR 源分支
+    - `gitcode-ci-bot-token` 用于发布启动、结果和检出失败评论
+5. 在 **Secret** 中填写对应的 GitCode Personal Access Token
 6. 保存
 
 ### 步骤 3：创建 Pipeline 项目
 
-1. **New Item → Pipeline**，命名为 `OpenDesk-PR-CI`
+1. **New Item → Pipeline**，命名为 `OpenDesk-PR-CI`。勾选 **Do not allow concurrent builds**，关闭 **Abort previous builds**，让后续构建排队等待。
 2. 配置 **Build Triggers**：
     - 勾选 **Generic Webhook Trigger**
-    - Token 填写 `opendesk-ci`
-    - 添加以下 **Post content parameters**（从 GitCode Webhook JSON payload 提取）：
+    - 为 Webhook 单独设置触发令牌
+    - 添加以下 **Post content parameters**，类型选 JSONPath，默认值和单个变量的过滤表达式留空。
 
-        > GitCode 的 PR Webhook 使用 `object_attributes` 结构，与 GitHub 不同。
+        普通 PR 事件从 `object_attributes` 获取分支和提交信息。
 
         | 变量名               | JSONPath 表达式                           | 说明                           |
         | -------------------- | ----------------------------------------- | ------------------------------ |
@@ -71,15 +79,41 @@ Jenkins Pipeline:
         | `PR_SOURCE_REPO_URL` | `$.object_attributes.source.git_http_url` | 源仓库 clone 地址（fork 场景） |
         | `PR_ACTION`          | `$.object_attributes.action`              | 操作类型（用于过滤）           |
 
-    - **Optional filter**（推荐，仅触发打开/更新的 PR）：
-        - Text: `$PR_ACTION`
-        - Expression: `^(open|update)$`
+        再添加触发过滤和评论事件所需的变量。评论事件的 `object_attributes` 描述评论本身。`EVENT_KIND=note` 时，Jenkinsfile 用 `merge_request` 中的五个 `NOTE_PR_*` 字段覆盖本次构建对应的 `PR_*` 变量。
+
+        | 变量名                    | JSONPath 表达式                       | 说明                                  |
+        | ------------------------- | ------------------------------------- | ------------------------------------- |
+        | `EVENT_KIND`              | `$.object_kind`                       | 事件类型（`merge_request` 或 `note`） |
+        | `PR_ACT_DESC`             | `$.object_attributes.act_desc`        | 识别源分支更新                        |
+        | `PR_TARGET_CHANGED`       | `$.changes.target_branch.current`     | 修改后的目标分支                      |
+        | `COMMENT`                 | `$.object_attributes.note`            | 评论正文                              |
+        | `NOTEABLE_TYPE`           | `$.object_attributes.noteable_type`   | 评论对象类型                          |
+        | `SYSTEM_COMMENT`          | `$.object_attributes.system`          | 是否为系统评论                        |
+        | `NOTE_PR_NUMBER`          | `$.merge_request.iid`                 | PR 编号                               |
+        | `NOTE_PR_SOURCE_BRANCH`   | `$.merge_request.source_branch`       | 源分支                                |
+        | `NOTE_PR_TARGET_BRANCH`   | `$.merge_request.target_branch`       | 目标分支                              |
+        | `NOTE_PR_COMMIT_SHA`      | `$.merge_request.last_commit.id`      | 源提交 SHA                            |
+        | `NOTE_PR_SOURCE_REPO_URL` | `$.merge_request.source.git_http_url` | 源仓库地址                            |
+
+    - 在 **Optional filter** 中填写以下两项，保持字段顺序和分隔符一致。
+
+        **Text**
+
+        ```text
+        $EVENT_KIND|$PR_ACTION|$PR_ACT_DESC|$PR_TARGET_CHANGED|$NOTEABLE_TYPE|$SYSTEM_COMMENT|$COMMENT
+        ```
+
+        **Expression**
+
+        ```text
+        ^(?:merge_request\|(?:open\|[^|]*\|[^|]*|update\|(?:source_branch_changed\|[^|]*|[^|]*\|[^|]+))\|\|\||note\|\|[^|]*\|[^|]*\|MergeRequest\|false\|(?i:\s*test ci\s*))$
+        ```
 
 3. 配置 **Pipeline**：
     - Definition: **Pipeline script from SCM**
     - SCM: **Git**
-    - Repository URL: 你的仓库地址
-    - Credentials: 如果是私有仓库，选择对应凭据
+    - Repository URL: 主仓库的公开 HTTPS 地址，URL 中不要包含令牌
+    - Credentials: 按需选择检出凭据。独立检出沿用首个 SCM 远端的地址和凭据 ID，主线缓存更新仍需匿名 HTTPS 访问
     - Branch Specifier: `*/main`
     - Script Path: `Jenkinsfile`
 4. 保存
@@ -90,43 +124,41 @@ Jenkins Pipeline:
 
 1. 进入仓库 **Settings → WebHooks**
 2. 点击 **添加 WebHook**
-3. URL 填写：
+3. 将 `<webhook-token>` 替换为 Jenkins 触发令牌，填写 Webhook URL。
+    ```text
+    https://<jenkins-host>/generic-webhook-trigger/invoke?token=<webhook-token>
     ```
-    http://<jenkins-host>:<port>/generic-webhook-trigger/invoke?token=opendesk-ci
-    ```
-4. 事件勾选：**Pull Request**（或 Merge Request）
+4. 勾选 **Pull Request**（或 Merge Request）和 **评论**（Note）事件
 5. （可选）配置密码/签名用于安全校验
 6. 保存
 
 ### GitCode Personal Access Token
 
 1. 进入 **个人设置 → 访问令牌**
-2. 创建新令牌，勾选 `projects` 权限
-3. 将生成的 Token 填入 Jenkins Credentials 的 `gitcode-token` 中
+2. 分别创建满足仓库读取和 PR 评论权限要求的令牌
+3. 将令牌保存到 Jenkins 对应的 Secret text 凭据中
 
 ## 环境要求
 
-Jenkins 构建节点需预装：
+Jenkins 的 Linux 构建节点需预装 GNU coreutils 及以下工具：
 
-| 组件    | 版本要求 | 说明                                |
-| ------- | -------- | ----------------------------------- |
-| Node.js | >= 18    | 推荐通过 Jenkins NodeJS Plugin 管理 |
-| npm     | >= 9     | 随 Node.js 一起安装                 |
-| Git     | >= 2.20  | 用于分支操作和 merge                |
-| curl    | 任意     | 用于调用 GitCode API                |
-| Bash    | >= 4.0   | 回报脚本运行环境                    |
+| 组件    | 版本要求   | 说明                             |
+| ------- | ---------- | -------------------------------- |
+| Node.js | >= 22.19.0 | 以项目 `engines.node` 为准       |
+| npm     | >= 9       | 随 Node.js 一起安装              |
+| Git     | >= 2.31    | 支持 `GIT_CONFIG_COUNT` 临时配置 |
+| curl    | 任意       | 用于调用 GitCode API             |
+| Bash    | >= 4.0     | 回报脚本运行环境                 |
 
-### 关于 test-cli
+### 构建与测试命令
 
-`npm run test-cli` 依赖 `setting.json` 配置文件。请确保 Jenkins 构建节点的对应路径已放置正确的配置文件，或通过环境变量指定配置路径。
+Build 阶段执行 `npm install --prefer-offline` 和 `npm run build-cli`，归档 `dist/cli/*`。Test 阶段依次执行 `npm run check:docs`、内置插件 ZIP 测试、LanceDB 存储测试和 `npm run test:unit`。
 
 ## 辅助脚本说明
 
 ### `ci/scripts/gitcode-notify.sh`
 
-封装了 GitCode API 的两个功能：
-
-> **注意**：GitCode 不支持 Commit Status API（`/statuses/:sha`），所有 CI 结果通过 PR Comment 回报。
+流水线在合并 PR 前从 `main` 读取通知脚本，通过 PR 评论回报进度和结果。检出阶段无法获取脚本时，若仓库信息和 PR 编号有效，Jenkinsfile 会尝试直接发布失败评论。
 
 ```bash
 # 发布 PR 评论（纯文本/Markdown）
@@ -139,34 +171,34 @@ ci/scripts/gitcode-notify.sh comment-with-logs <success|failure|aborted>
 `comment-with-logs` 会自动：
 
 - 根据构建结果生成阶段状态表格（Build / Test）
-- 从 `$CI_LOG_DIR` 提取各阶段日志（npm-install、build、test）
-- 失败时附加完整日志（最后 80 行），成功时仅附加测试摘要（最后 20 行）
+- 从 `$CI_LOG_DIR` 提取构建和测试日志，失败时附加日志摘录，成功时附加测试摘要（最后 20 行）
 - 日志以 `<details>` 折叠块形式展示，避免 PR 评论过长
 - 附带 Jenkins 完整日志链接
 
-如果 PR Comment API 不可用（如非 PR 触发），脚本会尝试回退到 Commit Comment。
+如果 PR 评论接口返回非 2xx 状态码，脚本会尝试向源提交发布评论。
 
 ## Jenkinsfile 关键设计
 
-- **Merge 策略**：使用 `git merge --no-ff` 代替 cherry-pick，对多 commit PR 更可靠，也更贴近真实合入效果
-- **超时控制**：全局 30 分钟超时
-- **并发控制**：`disableConcurrentBuilds(abortPrevious: true)` 确保同一 PR 新推送会取消旧构建
-- **构建日志回报**：各阶段通过 `tee` 将输出同时写入日志文件和控制台，post 阶段提取日志摘要附带在 PR 评论中
-- **环境清理**：post.cleanup 阶段按以下顺序清理：
-    1. 删除 `node_modules` 目录
-    2. 删除 `dist` 构建产物
-    3. 删除 CI merge 临时分支（`ci-merge-${PR_NUMBER}`）
-    4. 删除 CI 日志目录
-    5. `cleanWs()` 最终清理整个工作空间
+- **Merge 策略**：拉取源分支后立即核对 Webhook 提供的 `PR_COMMIT_SHA`，不一致时停止构建。使用 `git merge --no-ff` 将已校验的提交合入目标分支的临时副本。
+- **源仓库**：接受 `https://gitcode.com/owner/repo` 格式，可带 `.git` 后缀。普通同仓 PR 缺少源仓库地址时使用 `origin`。
+- **超时控制**：Checkout 至 Cleanup 共用 30 分钟超时。
+- **并发控制**：同一任务的构建共享 `<默认工作区>@main-cache.git`。任务须保持串行，启用并发前需为缓存更新加锁。
+- **工作区与缓存**：每次构建创建 `<默认工作区>@build-<构建号>`，确认路径正确且目录为空后再检出。通过 `reference` 复用主线 Git 对象，优先复用 npm 下载缓存，每次独立安装 `node_modules`。维护缓存前先确认没有构建正在使用它。
+- **凭据作用域**：仅在 Git 拉取和评论回传时绑定各自的令牌，依赖安装、编译和测试不直接继承令牌。对于不可信的 PR 代码，还需要单独配置执行环境和权限隔离。
+- **构建日志回报**：各阶段通过 `tee` 将输出同时写入日志文件和控制台，Report 阶段提取日志摘要附在 PR 评论中。
+- **环境清理**：即使构建、测试或回传失败，仍在 `finally` 中调用 `deleteDir()` 删除独立工作区。工作区释放后，仅尝试删除空的 `<构建工作区>@tmp` 目录。
 
 ## 故障排除
 
-| 问题                   | 可能原因                  | 解决方法                                                                             |
-| ---------------------- | ------------------------- | ------------------------------------------------------------------------------------ |
-| Webhook 未触发         | URL 或 Token 不匹配       | 检查 GitCode Webhook 配置和 Jenkins 触发器 Token 是否一致                            |
-| PR 变量为空            | JSONPath 配置错误         | GitCode 使用 `$.object_attributes.iid` 等路径，参考上方 Post content parameters 表格 |
-| `gitcode-token` 找不到 | Credentials ID 不匹配     | 确认 Jenkins Credentials ID 与 Jenkinsfile 中 `credentialsId` 一致                   |
-| `node` 未找到          | NODEJS_HOME 路径错误      | 修改 Jenkinsfile 中的 `NODEJS_HOME` 为实际安装路径                                   |
-| merge 冲突             | PR 与 main 存在冲突       | 开发者需先在本地 rebase/merge 解决冲突                                               |
-| PR 评论发布失败        | Token 权限不足或 API 限流 | 检查 Token 权限，脚本会自动尝试 commit comment 回退                                  |
-| test-cli 失败          | 缺少 setting.json         | 确保构建节点已配置正确的 setting.json                                                |
+| 问题             | 可能原因                  | 解决方法                                                              |
+| ---------------- | ------------------------- | --------------------------------------------------------------------- |
+| Webhook 未触发   | URL 或 Token 不匹配       | 检查 GitCode Webhook 配置和 Jenkins 触发器 Token 是否一致             |
+| `test ci` 未触发 | 事件或过滤规则不匹配      | 核对评论事件、`EVENT_KIND` 和 Optional filter                         |
+| PR 变量为空      | JSONPath 配置错误         | 按事件类型核对 `PR_*` 或 `NOTE_PR_*`，手动构建缺少 Webhook 参数       |
+| 找不到凭据       | Credentials ID 不匹配     | 核对 Jenkins 凭据 ID 与 Jenkinsfile 中的 `credentialsId`              |
+| `node` 未找到    | NODEJS_HOME 路径错误      | 修改 Jenkinsfile 中的 `NODEJS_HOME` 为实际安装路径                    |
+| 源提交已变化     | 构建排队期间分支有更新    | 确认最新提交后重新评论 `test ci`                                      |
+| 主线缓存更新失败 | 访问或写入失败            | 检查匿名 HTTPS 访问、缓存目录权限和串行构建设置                       |
+| merge 冲突       | PR 与目标分支存在冲突     | 在本地解决冲突后更新源分支                                            |
+| PR 评论发布失败  | Token 权限不足或 API 限流 | 核对评论权限。构建通过但结果评论未确认送达时，流水线标记为 `UNSTABLE` |
+| 临时目录保留     | 目录非空或无法删除        | 检查目录内容和占用情况，流水线不会强制删除非空的 `@tmp` 目录          |

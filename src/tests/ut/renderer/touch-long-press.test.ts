@@ -24,6 +24,9 @@ import { createTouchLongPressController, TOUCH_LONG_PRESS_SCRIPT } from '../../.
  *   坐标，自绘菜单位置天然精确）；
  * - 拖拽/缩放表面（祖先带 data-od-no-longpress：窗口边缘感应条、分栏分割线、
  *   桌面卡片/悬浮窗拖拽条与缩放手柄）按下即跳过长按手势：无圆环、无触发；
+ * - 长按拖动表面（祖先带 data-od-longpress-drag，如设置面板的模型卡片）照常走
+ *   圆环动画，满环时走触发反馈并在该表面派发 od-longpress-drag（detail 带触摸点），
+ *   之后不再受位移容差限制、松手也不弹右键菜单；
  * - 命中编辑区且宿主标记 data-od-lp-edit-menu（OpenDesk 自家 frame）时，弹出
  *   脚本内自绘的剪切/复制/粘贴/全选菜单：位置即触摸点；复制/剪切经桥
  *   CustomEvent('od-clipboard-write') 写剪贴板，粘贴经 CustomEvent
@@ -420,6 +423,89 @@ describe('触摸长按右键：手势状态机', () => {
         expect(doc.documentElement.classList.contains('od-lp-holding')).toBe(false);
         handle.dispatchEvent(lift(20, 20));
         expect(contextEvents).toHaveLength(0);
+    });
+
+    test('长按拖动表面（data-od-longpress-drag）：满环派发拖动事件，松手不弹右键菜单', () => {
+        doc.documentElement.setAttribute('data-od-lp-edit-menu', '1');
+        createTouchLongPressController();
+
+        const card = doc.createElement('div');
+        card.setAttribute('data-od-longpress-drag', '1');
+        doc.body.appendChild(card);
+
+        const dragEvents: any[] = [];
+        card.addEventListener('od-longpress-drag', (e: any) => dragEvents.push(e));
+        const contextEvents = recordedEvents(win, 'contextmenu');
+
+        card.dispatchEvent(press(120, 80));
+        jest.advanceTimersByTime(SHOW_DELAY_MS);
+        const indicator = doc.getElementById('od-longpress-indicator');
+        expect(indicator).toBeTruthy();
+        expect(indicator.classList.contains('visible')).toBe(true);
+        // 满环前不派发：这段期间手指滑动仍是面板滚动
+        expect(dragEvents).toHaveLength(0);
+
+        jest.advanceTimersByTime(549);
+        expect(dragEvents).toHaveLength(0);
+        jest.advanceTimersByTime(1);
+        expect(dragEvents).toHaveLength(1);
+        expect(dragEvents[0].detail).toMatchObject({ clientX: 120, clientY: 80 });
+        // 圆环走触发反馈（扩散淡出）；hold 期禁选保持到松手，避免拖动中 Chromium
+        // 的长按选词手势重新接管触摸（touchcancel）把拖动打断
+        expect(doc.getElementById('od-longpress-indicator').classList.contains('fired')).toBe(true);
+        expect(doc.documentElement.classList.contains('od-lp-holding')).toBe(true);
+
+        // 拖动中的移动不再受长按位移容差限制（容差只用于判断是否还在长按）
+        card.dispatchEvent(move(300, 200));
+        expect(dragEvents).toHaveLength(1);
+        expect(doc.documentElement.classList.contains('od-lp-holding')).toBe(true);
+
+        // 松手不弹右键菜单，圆环在触发反馈后移除，hold 期禁选解除
+        card.dispatchEvent(lift(300, 200));
+        expect(contextEvents).toHaveLength(0);
+        expect(doc.documentElement.classList.contains('od-lp-holding')).toBe(false);
+        jest.advanceTimersByTime(200);
+        expect(doc.getElementById('od-longpress-indicator')).toBeNull();
+    });
+
+    test('长按拖动表面：满环前移动超容差仍按取消处理，不派发拖动事件', () => {
+        createTouchLongPressController();
+
+        const card = doc.createElement('div');
+        card.setAttribute('data-od-longpress-drag', '1');
+        doc.body.appendChild(card);
+
+        const dragEvents: any[] = [];
+        card.addEventListener('od-longpress-drag', (e: any) => dragEvents.push(e));
+
+        card.dispatchEvent(press(100, 100));
+        jest.advanceTimersByTime(SHOW_DELAY_MS + 100);
+        card.dispatchEvent(move(100, 200));
+        jest.advanceTimersByTime(1000);
+        card.dispatchEvent(lift(100, 200));
+
+        expect(dragEvents).toHaveLength(0);
+        expect(doc.getElementById('od-longpress-indicator')).toBeNull();
+    });
+
+    test('长按拖动表面上的按钮（data-od-no-longpress）：按下即跳过，不显示圆环也不派发拖动', () => {
+        createTouchLongPressController();
+
+        const card = doc.createElement('div');
+        card.setAttribute('data-od-longpress-drag', '1');
+        const button = doc.createElement('button');
+        button.setAttribute('data-od-no-longpress', '1');
+        card.appendChild(button);
+        doc.body.appendChild(card);
+
+        const dragEvents: any[] = [];
+        card.addEventListener('od-longpress-drag', (e: any) => dragEvents.push(e));
+
+        button.dispatchEvent(press(20, 20));
+        jest.advanceTimersByTime(1000);
+
+        expect(doc.getElementById('od-longpress-indicator')).toBeNull();
+        expect(dragEvents).toHaveLength(0);
     });
 
     test('标记表面宽限期内吞掉触摸来源的原生 contextmenu，宽限期外恢复放行', () => {

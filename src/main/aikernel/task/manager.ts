@@ -9,10 +9,12 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { ordinaryTasks } from '../../../common/automation.js';
 import fs from 'fs';
 import path from 'path';
 import { t } from '../../../locale/index.js';
 import { logger } from '../../utils/logger.js';
+import { parseJsonChunkedAsync } from '../../utils/json-chunked-parse.js';
 import { Setting, getTaskArtifactDirectory, getTaskDirectory } from '../../utils/setting.js';
 import { type ToolsetProvider, EmptyToolsetProvider } from '../tool.js';
 import { deleteTaskTodos } from '../todos/task-todos.js';
@@ -30,7 +32,7 @@ import type { PermissionEnforcer, PermissionPromptProvider } from '../security/p
 import { getPlatform } from '../../../platforms/base.js';
 import { AgentRegistry } from '../agents/registry.js';
 import type { AgentDecl, ModeDecl } from '../agents/common.js';
-import type { Participant } from '../types/index.js';
+import type { TaskOrigin } from '../types/participant.js';
 import type { ReasoningEffort } from '../types/reasoning.js';
 import {
     TaskState,
@@ -72,6 +74,7 @@ type PendingTaskMemoryRelease =
 
 type TaskIndexEntry = ReturnType<TaskState['toIndexJSON']>;
 type TaskIndexRow = TaskIndexEntry | Pick<TaskIndexEntry, 'task_id'>;
+type CreateTaskOptions = { internal?: boolean; taskName?: string; background?: boolean };
 type TaskListWriteOptions = { excludedTaskIds?: ReadonlySet<string> };
 type TaskFileIndexSnapshot = { revision: string; entry: TaskIndexEntry };
 type TaskDirectoryScan = { manager: TaskManagerState; revisions: Map<string, string> };
@@ -116,9 +119,21 @@ function isTransientIndexRenameError(error: unknown): boolean {
     return fileError?.syscall === 'rename' && ['EPERM', 'EACCES', 'EBUSY'].includes(fileError.code ?? '');
 }
 
-function isEmptyWaitingTaskFile(file: string): boolean {
+/**
+ * 判断任务文件是否是「空等待任务」（无消息、无待处理输入的 waiting 任务）。
+ *
+ * 异步读盘 + 分片解析：这个判定发生在内存清理定时器里，同步解析几十 MB 的任务文件
+ * 会直接卡住主线程。返回 true 表示可删（文件不存在也算可删，与旧实现一致）。
+ */
+async function isEmptyWaitingTaskFile(file: string): Promise<boolean> {
     try {
-        const task = JSON.parse(fs.readFileSync(file, 'utf8'));
+        const task = (await parseJsonChunkedAsync(await fs.promises.readFile(file, 'utf8'))) as {
+            task_status?: unknown;
+            idle_prune_allowed?: unknown;
+            chat_context?: { messages?: unknown };
+            pending_user_inputs?: unknown[];
+            returned_user_inputs?: unknown[];
+        } | null;
         return (
             task?.task_status === 'waiting' &&
             task.idle_prune_allowed === true &&
@@ -153,6 +168,8 @@ export class TaskManagerState {
     private _backgroundTaskSweepTimer?: ReturnType<typeof setInterval>;
     private _onTaskMemoryReleased?: (taskId: string) => void;
     private _isTaskActiveInHost?: (taskId: string) => boolean;
+    /** 任务模式变化监听器：核心层不持有 ServerChannel，由宿主（handlers）订阅后转发到渲染端。 */
+    private readonly _taskModeChangedListeners = new Set<(taskId: string, modeId: string) => void>();
     /**
      * 任务列表的视图偏好（目前是置顶任务、工作空间分组折叠状态），与任务自身数据分开持久化到 task_view.json。
      * 每个进程通过自己的 manager 读取同一配置目录的偏好，只有 GUI 会写入。
@@ -333,9 +350,18 @@ export class TaskManagerState {
         this.setHarnessInitializer((task) => {
             if (task.harnessContext.workspace) return;
             const savedExecutionHost = task.harnessContext.executionHost;
-            const taskWorkspace = task.workspace || defaultWorkspace;
+            const taskWorkspace = task.getWorkspace() || defaultWorkspace;
             const taskAgent = task.getAgent();
-            const taskMode = taskAgent === mainAgent ? currentMode : task.getAgentMode();
+            const recordedModeId = this.taskView.getWorkspaceDefaultMode(taskWorkspace);
+            const recordedMode = recordedModeId
+                ? mainAgent.supportedModes().find((candidate) => candidate.id === recordedModeId)
+                : undefined;
+            // 任务自身记录的模式优先：activeModeId 已随任务 JSON 落盘，重启后恢复任务级记忆。
+            // 工作空间默认模式只对没有记录模式的老任务生效，最后才回落到进程当前模式。
+            const savedMode = task.activeModeId
+                ? mainAgent.supportedModes().find((candidate) => candidate.id === task.activeModeId)
+                : undefined;
+            const taskMode = taskAgent === mainAgent ? (savedMode ?? recordedMode ?? currentMode) : task.getAgentMode();
             const sharedBaseEnforcer = createSharedBaseEnforcer(taskWorkspace, taskAgent.agentId, taskMode);
             if (!sharedBaseEnforcer) {
                 task.harnessContext.workspace = taskWorkspace;
@@ -1024,9 +1050,11 @@ export class TaskManagerState {
      * @returns {SimplifiedTaskSnapshot[]} the list of tasks
      */
     getTaskList() {
-        return this.tasks
-            .filter((task) => !this._taskDeletionMarkers?.has(task.task_id))
-            .map((task) => task.toSimplifiedJSON());
+        return this.getListedTaskStates().map((task) => task.toSimplifiedJSON());
+    }
+
+    getListedTaskStates(): TaskState[] {
+        return this.tasks.filter((task) => !this._taskDeletionMarkers?.has(task.task_id));
     }
 
     /**
@@ -1153,11 +1181,13 @@ export class TaskManagerState {
     }
 
     /** Create a task from user request. */
-    createTask(
-        model?: string,
-        options: { internal?: boolean; taskName?: string; background?: boolean } = {}
-    ): TaskState {
+    createTask(model?: string, options: CreateTaskOptions = {}): TaskState {
         const task = new TaskState(this);
+        this.publishNewTask(task, model, options);
+        return task;
+    }
+
+    private publishNewTask(task: TaskState, model: string | undefined, options: CreateTaskOptions): void {
         this._locallyCreatedTasks.add(task);
         task.idlePruneAllowed = true;
         task.name_pending = options.taskName === undefined;
@@ -1181,7 +1211,6 @@ export class TaskManagerState {
         }
         this.save();
         this.publishTaskListUpdate();
-        return task;
     }
 
     scheduleBackgroundTaskMemoryRelease(task: TaskState): void {
@@ -1394,7 +1423,7 @@ export class TaskManagerState {
                 if (task.task_status === 'waiting') waitingTasks.push(task);
                 else this.releaseIdleTaskMemory(task);
             }
-            this.pruneIdleWaitingTasks(waitingTasks, now);
+            this.scheduleIdleWaitingPrune(waitingTasks, now);
         }, TASK_MEMORY_SWEEP_MS).unref();
         return () => {
             stopped = true;
@@ -1438,32 +1467,48 @@ export class TaskManagerState {
             }
             this.releaseIdleTaskMemory(task);
         }
-        this.pruneIdleWaitingTasks(waitingTasks, now);
+        this.scheduleIdleWaitingPrune(waitingTasks, now);
     }
 
-    private pruneIdleWaitingTasks(tasks: TaskState[], now: number): void {
+    /**
+     * 启动一次空等待任务清理。读盘是异步的，异常在这里统一收敛（定时器回调里没人接）。
+     */
+    private scheduleIdleWaitingPrune(tasks: TaskState[], now: number): void {
+        void this.pruneIdleWaitingTasks(tasks, now).catch((error) => {
+            logger.warn(`Failed to prune idle waiting tasks: ${error}`);
+        });
+    }
+
+    /** 是否应跳过对该等待任务的空任务清理（活跃期未到、被保护、有子任务、已加载但非空）。 */
+    private skipIdleWaitingPrune(task: TaskState, now: number, parents: ReadonlySet<string | null>): boolean {
+        return (
+            task.task_status !== 'waiting' ||
+            now - task.lastTaskMemoryActivityAt < TASK_MEMORY_SWEEP_MS ||
+            this.isTaskMemoryProtected(task) ||
+            parents.has(task.task_id) ||
+            (task._fullyLoaded && !task.isEmptyWaitingTask)
+        );
+    }
+
+    private async pruneIdleWaitingTasks(tasks: TaskState[], now: number): Promise<void> {
         if (tasks.length === 0) return;
         const directory = getTaskDirectory();
         const indexPath = path.join(directory, 'task_list.json');
         const parents = new Set(this.tasks.map((task) => task.parent_id));
         const removedIds = new Set<string>();
         for (const task of tasks) {
-            if (
-                task.task_status !== 'waiting' ||
-                now - task.lastTaskMemoryActivityAt < TASK_MEMORY_SWEEP_MS ||
-                this.isTaskMemoryProtected(task) ||
-                parents.has(task.task_id) ||
-                (task._fullyLoaded && !task.isEmptyWaitingTask)
-            ) {
-                continue;
-            }
+            if (this.skipIdleWaitingPrune(task, now, parents)) continue;
             try {
                 if (task.idlePruneAllowed && this._locallyCreatedTasks.has(task)) {
                     const file = path.join(directory, `${task.task_id}.json`);
                     const revision = taskFileRevision(file);
                     // Parse outside the lock, then check both the file revision and the latest protections.
                     if (
-                        isEmptyWaitingTaskFile(file) &&
+                        (await isEmptyWaitingTaskFile(file)) &&
+                        // await 期间任务可能被重新打开/订阅/写入：内存态条件必须重新校验，
+                        // 否则会把用户刚恢复的任务当成空任务删掉
+                        !this.skipIdleWaitingPrune(task, now, parents) &&
+                        !task._dirty &&
                         withTaskIndexLock(indexPath, () =>
                             removeTaskJsonUnderIndexLock(
                                 directory,
@@ -1540,10 +1585,11 @@ export class TaskManagerState {
         prompt: string,
         options?: {
             workspace?: string;
-            origin?: Participant;
+            origin?: TaskOrigin;
             model?: string;
             reasoningEffort?: ReasoningEffort;
             taskName?: string;
+            beforePublish?: (task: TaskState) => Promise<void>;
         }
     ): Promise<TaskState> {
         let agentDecl: AgentDecl;
@@ -1564,8 +1610,11 @@ export class TaskManagerState {
         // 获取 workspace
         const workspace = options?.workspace || getPlatform().getEffectiveWorkspace();
 
-        // 创建任务
-        const task = this.createTask(options?.model, { taskName: options?.taskName, background: true });
+        // 首次发布就要有来源和运行归属，避免侧栏先把它当作普通对话。
+        const task = new TaskState(this);
+        task.origin = options?.origin;
+        if (options?.beforePublish) await options.beforePublish(task);
+        this.publishNewTask(task, options?.model, { taskName: options?.taskName, background: true });
         try {
             await this.initializeAgentTask(task, agentDecl, activeMode, workspace, prompt, options);
             return task;
@@ -1589,17 +1638,12 @@ export class TaskManagerState {
         }
         task.agentId = agentDecl.agentId;
 
-        // 设置 origin（需在 submitUserMessage 之前，以便 buildToolsets 中 isAvailable 能读取）
-        if (options?.origin) {
-            task.origin = options.origin;
-        }
-
         // 先初始化 harness（设置 workspace、权限引擎等），
         // 这样 createSystemPrompt 中的 taskCtx.getWorkspace() 才能返回正确值
         await this.initHarness(task, workspace, activeMode);
 
         // initHarness 设置了 task.workspace，需要立即通知前端更新工具栏副标题，
-        // 否则前端在 createTask 发出的 taskListUpdate 中看到的是空 workspace，
+        // 否则前端在 publishNewTask 发出的 taskListUpdate 中看到的是空 workspace，
         // 导致工具栏短暂显示全局工作区后才刷新为任务指定的工作区
         this.publishTaskListUpdate();
 
@@ -1612,7 +1656,10 @@ export class TaskManagerState {
 
         // 提交用户消息
         const submission = await task.submitUserMessage(prompt);
-        if (submission.status === 'error' && task.task_status === 'waiting') task.stop('system');
+        if (submission.status === 'error') {
+            if (options?.origin?.type === 'automation') throw new Error(t(submission.messageKey));
+            if (task.task_status === 'waiting') task.stop('system');
+        }
     }
     /**
      * Create a sub-task for tool isolation (新增方法)
@@ -1637,17 +1684,27 @@ export class TaskManagerState {
             return [];
         }
 
+        return this.removeTaskTrees([taskToRemove]);
+    }
+
+    /** 多个根任务共享子树去重、索引锁和一次列表更新。 */
+    removeTaskTrees(roots: readonly TaskState[]): string[] {
+        const children = new Map<string, TaskState[]>();
+        for (const task of this.tasks) {
+            if (!task.parent_id) continue;
+            const siblings = children.get(task.parent_id) ?? [];
+            siblings.push(task);
+            children.set(task.parent_id, siblings);
+        }
         const subtree: TaskState[] = [];
         const visited = new Set<string>();
         const visit = (task: TaskState) => {
             if (visited.has(task.task_id)) return;
             visited.add(task.task_id);
-            for (const child of this.tasks) {
-                if (child.parent_id === task.task_id) visit(child);
-            }
+            for (const child of children.get(task.task_id) ?? []) visit(child);
             subtree.push(task);
         };
-        visit(taskToRemove);
+        for (const root of roots) visit(root);
         return this.removeTasks(subtree);
     }
 
@@ -1759,6 +1816,10 @@ export class TaskManagerState {
         }
     }
 
+    clearOrdinaryTasks(): string[] {
+        return this.removeTasks(ordinaryTasks(this.tasks));
+    }
+
     /**
      * Remove all tasks from the task manager
      */
@@ -1791,8 +1852,23 @@ export class TaskManagerState {
         return { task, corrupted: task?._corrupted === true };
     }
 
+    /**
+     * 异步版的 getTaskLoadResult：先分片解析任务 JSON 再进入同步加载路径。
+     *
+     * 打开任务时任务文件可能有几十 MB，直接走 getTaskLoadResult() 会在主线程同步解析并卡住事件循环。
+     * 这里先 await preloadFullData()（分片解析 + 让出事件循环），随后的 ensureLoaded() 直接消费
+     * 已解析的对象。其余语义（损坏标记、后台释放、图片外置、harness 初始化）与同步版完全一致。
+     */
+    async loadTaskAsync(taskId: string): Promise<{ task: TaskState | undefined; corrupted: boolean }> {
+        const task = this.peekTask(taskId);
+        if (task && !task._fullyLoaded) {
+            await task.preloadFullData();
+        }
+        return this.getTaskLoadResult(taskId);
+    }
+
     private isBackgroundTask(task: TaskState): boolean {
-        return this._backgroundTasks.has(task) || task.parent_id !== null || task.origin?.type === 'channel';
+        return this._backgroundTasks.has(task) || task.parent_id !== null || !!task.origin;
     }
 
     /** Look up task metadata without materializing the conversation. */
@@ -1806,6 +1882,16 @@ export class TaskManagerState {
 
     getTask(taskId: string): TaskState | undefined {
         const result = this.getTaskLoadResult(taskId);
+        if (result.corrupted) {
+            this.removeCorruptedTaskEntry(taskId);
+            return undefined;
+        }
+        return result.task;
+    }
+
+    /** getTask() 的异步版：先分片预读任务 JSON，避免在异步入口同步解析大文件。 */
+    async getTaskAsync(taskId: string): Promise<TaskState | undefined> {
+        const result = await this.loadTaskAsync(taskId);
         if (result.corrupted) {
             this.removeCorruptedTaskEntry(taskId);
             return undefined;
@@ -1838,6 +1924,24 @@ export class TaskManagerState {
                 (subscriber) =>
                     isSubscriberAvailable(subscriber) && !failedSubscriptionIds.has(subscriber.subscription_id)
             );
+        }
+    }
+
+    /** 订阅任务模式变化（供宿主向渲染端广播 mode:taskModeChanged，覆盖渠道/办公等非 GUI 切换路径）。 */
+    onTaskModeChanged(listener: (taskId: string, modeId: string) => void): () => void {
+        this._taskModeChangedListeners.add(listener);
+        return () => this._taskModeChangedListeners.delete(listener);
+    }
+
+    notifyTaskModeChanged(taskId: string, modeId: string): void {
+        for (const listener of this._taskModeChangedListeners) {
+            try {
+                listener(taskId, modeId);
+            } catch (err) {
+                logger.warn(
+                    `failed to notify task mode change for ${taskId}: ${(err as Error)?.message || String(err)}`
+                );
+            }
         }
     }
 

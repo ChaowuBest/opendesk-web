@@ -19,7 +19,8 @@ import path from 'path';
 import fs from 'fs';
 import { pathToFileURL } from 'url';
 import { spawn } from 'child_process';
-import { getOpendeskDirectory, Setting } from '../../../utils/setting.js';
+import { Setting } from '../../../utils/setting.js';
+import { getUserSkillsDirectory } from '../../../utils/skill-directory.js';
 import { toErrorMessage } from '../../../../common/utils/error.js';
 import { BaseTool, BaseToolset } from '../../../aikernel/tool.js';
 import { parseAndValidateSkillMd, synthesizeSkillMdFromMetadata } from '../skill-schema.js';
@@ -30,9 +31,9 @@ import {
     CANONICAL_SKILL_FILENAME
 } from '../skill-entry.js';
 import { logger } from '../../../utils/logger.js';
+import { killTree } from '../../../utils/process-tree.js';
 import { getPlatform } from '../../../../platforms/base.js';
 
-const SKILLS_DIR_NAME = 'skills';
 const REFERENCES_DIR = 'references';
 const SCRIPTS_DIR = 'scripts';
 const ASSETS_DIR = 'assets';
@@ -171,12 +172,7 @@ export class SkillRegistry {
 
     /** 用户技能目录：与其它应用一致，放在 apps/skills/resources 下 */
     getSkillsDirectory(): string {
-        const appDir = getOpendeskDirectory();
-        const skillsDir = path.join(appDir, 'apps', SKILLS_DIR_NAME, 'resources');
-        if (!fs.existsSync(skillsDir)) {
-            fs.mkdirSync(skillsDir, { recursive: true });
-        }
-        return skillsDir;
+        return getUserSkillsDirectory();
     }
 
     /**
@@ -869,7 +865,12 @@ export class SkillRegistry {
         };
     }
 
-    private _runScript(scriptPath: string, skillDir: string, input: string): Promise<string> {
+    private _runScript(
+        scriptPath: string,
+        skillDir: string,
+        input: string,
+        timeoutMs: number = SCRIPT_TIMEOUT_MS
+    ): Promise<string> {
         return new Promise((resolve, reject) => {
             const ext = path.extname(scriptPath).toLowerCase();
             const isJs = ext === '.js' || ext === '.mjs' || ext === '.cjs';
@@ -878,23 +879,54 @@ export class SkillRegistry {
             const child = spawn(cmd, argv, {
                 cwd: skillDir,
                 shell: !isJs,
-                env: { ...process.env, SKILL_INPUT: input }
+                env: { ...process.env, SKILL_INPUT: input },
+                // POSIX 上让子进程自成进程组，超时才能按组杀掉它派生的进程
+                detached: process.platform !== 'win32'
             });
             let stdout = '';
             let stderr = '';
+            // 脚本可能挂死在死循环、等待 stdin 或自身死锁上：此时 'close' 永不
+            // 触发，调用方的 Promise 永不 settle。超过上限就杀掉整棵进程树并报错，
+            // 避免僵尸进程与挂起的 agent 回合。
+            let settled = false;
+            const settle = (apply: () => void) => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                clearTimeout(timer);
+                apply();
+            };
+            const timer = setTimeout(() => {
+                settle(() => {
+                    const scriptName = path.basename(scriptPath);
+                    killTree(child);
+                    // 被杀的进程可能还挂着 stdio 管道，不销毁句柄会拖住事件循环
+                    // （jest --detectOpenHandles 会报 PIPEWRAP）。
+                    child.stdout?.destroy();
+                    child.stderr?.destroy();
+                    // 挂死前已经打出来的输出是排查的关键信息，附在超时报错里
+                    const tail = (stderr || stdout).trim();
+                    const detail = tail ? `\n${tail.slice(-SCRIPT_OUTPUT_TAIL_LIMIT)}` : '';
+                    logger.warn(`[skillmgr] 脚本执行超时（${timeoutMs}ms），已终止: ${scriptName}`);
+                    reject(new Error(`脚本执行超时（${timeoutMs}ms），已终止: ${scriptName}${detail}`));
+                });
+            }, timeoutMs);
             child.stdout?.on('data', (ch) => {
                 stdout += ch;
             });
             child.stderr?.on('data', (ch) => {
                 stderr += ch;
             });
-            child.on('error', (err) => reject(err));
+            child.on('error', (err) => settle(() => reject(err)));
             child.on('close', (code) => {
-                if (code !== 0) {
-                    resolve(`[脚本退出码 ${code}]\n${stderr || stdout}`.trim());
-                } else {
-                    resolve(stdout.trim() || '(无输出)');
-                }
+                settle(() => {
+                    if (code !== 0) {
+                        resolve(`[脚本退出码 ${code}]\n${stderr || stdout}`.trim());
+                    } else {
+                        resolve(stdout.trim() || '(无输出)');
+                    }
+                });
             });
             if (input && child.stdin) {
                 child.stdin.write(input, 'utf8');
@@ -903,6 +935,12 @@ export class SkillRegistry {
         });
     }
 }
+
+/** 技能脚本的默认执行上限：脚本挂死时不应让调用方永久等待。 */
+const SCRIPT_TIMEOUT_MS = 30_000;
+
+/** 超时报错里附带已收集输出的尾部长上限：保留挂死前的诊断信息，又不至于把报错撑爆。 */
+const SCRIPT_OUTPUT_TAIL_LIMIT = 2_000;
 
 /** 单例实例 */
 export const skillRegistry = SkillRegistry.getInstance();

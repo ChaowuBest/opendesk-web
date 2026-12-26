@@ -9,6 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { ordinaryTasks } from '../../../common/automation.js';
 import {
     TASK_SEARCH_MAX_QUERY,
     TASK_SEARCH_MAX_RESULTS,
@@ -123,7 +124,7 @@ export function registerWebTaskSubscriptionHandlers(channel: ServerChannel): Web
             return { status: 'error' };
         }
         const q = query.trim().toLowerCase();
-        const visibleTasks = taskManagerState.tasks.filter(
+        const visibleTasks = ordinaryTasks(taskManagerState.tasks).filter(
             (task) => task.internal !== true && Boolean(task.task_name?.trim() || task.name_pending)
         );
         const matched = q
@@ -150,9 +151,9 @@ export function registerWebTaskSubscriptionHandlers(channel: ServerChannel): Web
         return { status: 'ok', data };
     });
 
-    register('taskManager:subscribeTaskUpdate', (event, taskId, fromTaskView = false) => {
+    register('taskManager:subscribeTaskUpdate', async (event, taskId, fromTaskView = false) => {
         const id = String(taskId ?? '');
-        const { task, corrupted } = taskManagerState.getTaskLoadResult(id);
+        const { task, corrupted } = await taskManagerState.loadTaskAsync(id);
         if (!task) return { status: 'error', message: `task ${id} not found` };
         if (corrupted) {
             return { status: 'error', code: 'TASK_CORRUPTED', message: t('task.corrupted.detail', { taskId: id }) };
@@ -178,16 +179,15 @@ export function registerWebTaskSubscriptionHandlers(channel: ServerChannel): Web
     register('taskManager:unsubscribeTaskUpdate', (event, taskId, subscriptionId) => {
         const id = String(taskId ?? '');
         const subId = String(subscriptionId ?? '');
-        const task = taskManagerState.peekTask(id);
-        if (!task) return { status: 'error', message: `task ${id} not found` };
         const clientSubs = taskUpdateSubs.get(event.senderId);
-        if (!clientSubs?.has(subId)) {
-            return { status: 'ok', data: false };
-        }
+        if (!clientSubs || clientSubs.get(subId) !== id) return { status: 'ok', data: false };
         clientSubs.delete(subId);
         if (channel instanceof WebServerChannel) {
             channel.unsubscribeClient(event.senderId, `taskManager:taskUpdate:${subId}`);
         }
+        // 删除任务后缓存视图仍会退订，需要先清理连接上的订阅。
+        const task = taskManagerState.peekTask(id);
+        if (!task) return { status: 'ok', data: false };
         const subscriber = task.subscribers.find((candidate) => candidate.subscription_id === subId);
         const removed = task.removeSubscriber(subId);
         if (removed) {

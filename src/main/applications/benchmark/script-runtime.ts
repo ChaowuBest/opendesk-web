@@ -22,6 +22,7 @@ import { spawn } from 'child_process';
 import fs from 'fs';
 import { Setting } from '../../utils/setting.js';
 import { logger } from '../../utils/logger.js';
+import { killTree } from '../../utils/process-tree.js';
 import { decodeShellOutput, filterShellEnvironmentWarnings } from '../../utils/shellExec.js';
 import { findDecodableStart } from '../../utils/shell-output-decoder.js';
 import { toMsysPath } from '../../../utils/path.js';
@@ -355,24 +356,6 @@ export async function runScript(options: ScriptRunOptions): Promise<ScriptExecut
             });
         });
     });
-}
-
-/** 超时杀掉脚本进程树：Windows 用 taskkill，POSIX（含 detached setsid）杀进程组 */
-function killTree(child: ReturnType<typeof spawn> | null): void {
-    if (!child || child.pid === undefined) return;
-    try {
-        if (process.platform === 'win32') {
-            spawn('taskkill', ['/pid', String(child.pid), '/T', '/F']);
-        } else {
-            process.kill(-child.pid, 'SIGKILL');
-        }
-    } catch {
-        try {
-            child.kill('SIGKILL');
-        } catch {
-            /* 进程已退出 */
-        }
-    }
 }
 
 function toLogMessage(error: unknown): string {

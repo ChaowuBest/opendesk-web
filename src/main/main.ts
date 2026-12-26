@@ -87,6 +87,8 @@ import {
 import { setPlatform, getPlatform } from '../platforms/base.js';
 import { ElectronPlatform } from '../platforms/electron.js';
 import { registerTaskTransferHandlers } from './utils/task-transfer-ipc.js';
+import { registerCodexMigrationHandlers } from './utils/migration/codex/ipc.js';
+import { createCodexMigrationRunner } from './services/codex-migration.js';
 import { refreshRuntimePreferredSystemLanguages } from './utils/system-language-refresh.js';
 import * as taskTransfer from './aikernel/task/transfer.js';
 import { TaskView } from './aikernel/task/view.js';
@@ -105,6 +107,7 @@ import {
     updateEmbeddedOpenDeskOfficeLocale
 } from './office/openDeskOfficeHost.js';
 import { isOpenDeskOfficePartition } from '../common/officeWebview.js';
+import { automationTaskIds } from '../common/automation.js';
 import { ChannelMgrApplication } from './applications/channelmgr/app.js';
 import { ChannelMessageRouter } from './applications/channelmgr/router.js';
 import { onNetworkConfigChanged } from './utils/proxy-env.js';
@@ -1059,7 +1062,11 @@ const createWindow = () => {
     globalMainWindow = mainWindow;
     // 系统通知（权限确认 / AskUser / 计划审批）点击后要唤起主窗口并打开对应任务，
     // 主窗口句柄在此统一注入，避免各 provider 用 getAllWindows() 顺序猜主窗口
-    registerNotificationMainWindowResolver(() => globalMainWindow);
+    // 自动化已有侧栏提醒，单纯切回窗口时保留正在阅读的对话。
+    registerNotificationMainWindowResolver(
+        () => globalMainWindow,
+        (id) => !automationTaskIds(GlobalState.getInstance().taskManagerState.getListedTaskStates()).has(id)
+    );
     attachOpenDeskOfficeWindow(mainWindow);
     BrowserManager.setMainWindow(mainWindow);
 };
@@ -1084,7 +1091,8 @@ const registerModeAPIHandlers = () => {
         setCurrentModeId: (modeId) => {
             _currentElectronModeId = modeId;
         },
-        getPermissionPromptProvider: () => electronPlatform.createPermissionPromptProvider()
+        getPermissionPromptProvider: () => electronPlatform.createPermissionPromptProvider(),
+        getWorkspace: () => Setting.getInstance().getEffectiveWorkspace()
     });
 };
 
@@ -1130,6 +1138,10 @@ const registerUsageAPIHandlers = () => {
 const registerTaskManagerAPIHandlers = () => {
     const globalState = GlobalState.getInstance();
     registerTaskTransferHandlers(globalState.taskManagerState, () => globalMainWindow, taskTransfer);
+    registerCodexMigrationHandlers(
+        () => globalMainWindow,
+        createCodexMigrationRunner(() => globalState.taskManagerState)
+    );
     registerElectronTaskSearchHandlers(ipcMain);
     // 退出前释放所有 BrowserController（CDP 会话与 debugger listener），确保干净卸载
     app.once('will-quit', () => BrowserManager.removeAllControllers());
@@ -1163,9 +1175,6 @@ const registerTaskManagerAPIHandlers = () => {
             globalState.taskManagerState,
             { taskName },
             {
-                get currentModeId() {
-                    return _currentElectronModeId;
-                },
                 permissionPromptFactory: () => electronPlatform.createPermissionPromptProvider(),
                 createInteractionToolset: (task) => getPlatform().createInteractionToolset(task),
                 resolveWorkspace: () => workspace

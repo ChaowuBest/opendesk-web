@@ -95,6 +95,7 @@ jest.unstable_mockModule('../../../main/utils/logger.js', () => ({
 
 const {
     showTaskNotification,
+    registerTaskNotificationCommand,
     registerNotificationMainWindowResolver,
     clearPendingOpenTasks,
     clearLiveNotifications,
@@ -252,6 +253,37 @@ describe('system-notification', () => {
         jest.advanceTimersByTime(200);
 
         expect(openTaskMessages()).toEqual([['task-7']]);
+    });
+
+    it('自动化通知仅在明确点击后打开任务，切回窗口不跳转', () => {
+        registerNotificationMainWindowResolver(
+            () => mainWindow as never,
+            (id) => id !== 'job'
+        );
+        showTaskNotification({ title: '权限确认', body: '请确认', taskId: 'job' });
+        focusMainWindow();
+        jest.advanceTimersByTime(200);
+        expect(openTaskMessages()).toEqual([]);
+        clickLatestNotification();
+        jest.advanceTimersByTime(200);
+        expect(openTaskMessages()).toEqual([['job']]);
+    });
+
+    it('嵌入对话只在点击通知时打开原入口，销毁后忽略旧通知', () => {
+        const release = registerTaskNotificationCommand('compose', 'openAutomationCreation');
+        const request = { title: '询问', body: '执行时间', taskId: 'compose' };
+        showTaskNotification(request);
+        focusMainWindow();
+        jest.advanceTimersByTime(200);
+        expect(sentMessages).toEqual([]);
+        clickLatestNotification();
+        jest.advanceTimersByTime(200);
+        expect(sentMessages).toEqual([{ channel: 'command:openAutomationCreation', args: ['compose'] }]);
+        showTaskNotification(request);
+        release();
+        clickLatestNotification();
+        jest.advanceTimersByTime(200);
+        expect(sentMessages).toHaveLength(1);
     });
 
     it('多条并发通知未 click 时，焦点兜底不猜任务', () => {

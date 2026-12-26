@@ -11,7 +11,9 @@ import { getFeatureManager } from '../../../common/features/manager.js';
 import { AgentRegistry } from '../../../main/aikernel/agents/registry.js';
 import { initializeHarnesses } from '../../../main/aikernel/harnesses/index.js';
 import { GlobalState } from '../../../main/aikernel/states/global.js';
-import { ApplicationRegistry } from '../../../main/applications/registry.js';
+import { ApplicationRegistry, dispatchWorkerMessage } from '../../../main/applications/registry.js';
+import { BaseApplication, BaseWorker } from '../../../main/applications/base.js';
+import { registerWebApplicationRegistryExtras } from '../../../main/handlers/web/application-registry.js';
 import {
     registerFeaturesHandlers,
     registerModeHandlers,
@@ -418,6 +420,11 @@ describe('WebServerChannel disconnect & web core handlers', () => {
         );
         expect(missingJsonRes).toEqual({ status: 'error', message: 'task missing-task not found' });
 
+        task.internal = true;
+        task.task_name = '[记忆更新] 长期记忆';
+        await clientChannel.invoke('taskManager:renameTask', taskId, 'Review');
+        expect(task.origin).toEqual({ type: 'automation' });
+
         // Closing the client WebSocket automatically cleans up task and taskList subscribers
         serverSocket.close();
         expect(task.subscribers.some((sub) => sub.subscription_id === taskSub.data)).toBe(false);
@@ -464,7 +471,7 @@ describe('WebServerChannel disconnect & web core handlers', () => {
         });
 
         // fs.watch 事件在 CI 高并发下可能晚于固定延时到达，改为轮询等待
-        const waitFor = async (predicate: () => boolean, timeoutMs = 2000): Promise<void> => {
+        const waitFor = async (predicate: () => boolean, timeoutMs = 10000): Promise<void> => {
             const deadline = Date.now() + timeoutMs;
             while (!predicate() && Date.now() < deadline) {
                 await new Promise((resolve) => setTimeout(resolve, 50));
@@ -773,19 +780,48 @@ describe('WebServerChannel disconnect & web core handlers', () => {
     test('Web applicationRegistry extras support real event subscriptions and main-world streams', async () => {
         const { serverChannel, clientChannel } = createConnectedChannelPair();
         const receivedChunks: unknown[] = [];
-        const appStub = {
-            addSubscriber: jest.fn((_evt: string, sub: { send: (ch: string, ...args: unknown[]) => void }) => {
-                (appStub as { _sub?: { send: (ch: string, ...args: unknown[]) => void } })._sub = sub;
-            }),
-            removeSubscriber: jest.fn(),
+        class WebStreamDemoApplication extends BaseApplication {
+            _sub?: { send: (ch: string, ...args: unknown[]) => void };
+
+            constructor() {
+                super('demo', false);
+            }
+
+            getName(): string {
+                return 'Demo';
+            }
+
+            static getWorkerClass(): typeof BaseWorker {
+                return BaseWorker;
+            }
+
+            addSubscriber(_evt: string, sub: { send: (ch: string, ...args: unknown[]) => void }): void {
+                this._sub = sub;
+            }
+
+            removeSubscriber(): void {}
+
             async *demoStream(label: string) {
                 yield `${label}-1`;
                 yield `${label}-2`;
             }
-        };
+        }
+        class WebWorkerlessDemoApplication extends BaseApplication {
+            constructor() {
+                super('workerless', false);
+            }
+
+            getName(): string {
+                return 'Workerless';
+            }
+        }
+        const appStub = new WebStreamDemoApplication();
 
         const origApps = ApplicationRegistry.applications;
-        ApplicationRegistry.applications = new Map([['demo', appStub as never]]);
+        ApplicationRegistry.applications = new Map<string, BaseApplication>([
+            ['demo', appStub],
+            ['workerless', new WebWorkerlessDemoApplication()]
+        ]);
         const disposeShared = registerWebHandlers(serverChannel, {
             getPermissionPromptProvider: () => ({ prompt: async () => ({ decision: 'deny', rememberScope: 'none' }) })
         });
@@ -848,6 +884,49 @@ describe('WebServerChannel disconnect & web core handlers', () => {
         } finally {
             getFeatureManager().setApplicationDisabled('demo', 'test-disable', false);
         }
+
+        // 启动期 worker 尚未 spawn：streamCall 应等待就绪而不是立即返回未初始化错误
+        const originalGlobalWorker = ApplicationRegistry.globalWorker;
+        ApplicationRegistry.globalWorker = null;
+        cleanups.push(() => {
+            ApplicationRegistry.globalWorker = originalGlobalWorker;
+        });
+
+        let streamSettled = false;
+        const pendingStream = clientChannel
+            .invoke('applicationRegistry:streamCall', 'demo', 'demoStream', 'chunk')
+            .then((response) => {
+                streamSettled = true;
+                return response;
+            });
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        expect(streamSettled).toBe(false);
+
+        // workerless 应用在 worker 未就绪时也不白等
+        expect(await clientChannel.invoke('applicationRegistry:streamCall', 'workerless', 'demoStream')).toEqual({
+            status: 'error',
+            message: 'worker workerless not found'
+        });
+
+        const streamPostMessage = jest.fn();
+        ApplicationRegistry.globalWorker = { postMessage: streamPostMessage } as never;
+        const webInit = (await pendingStream) as { status: string; requestId: string };
+        expect(webInit.status).toBe('ok');
+        // web 侧 postMessage 在 setTimeout(0) 里发出，等这一个 tick 后再断言
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(streamPostMessage).toHaveBeenCalledWith(
+            expect.objectContaining({ bundleName: 'demo', methodName: 'demoStream', stream: true })
+        );
+        const webChunks: unknown[] = [];
+        clientChannel.on(`applicationRegistry:streamChunk:${webInit.requestId}`, (_e, chunk) => {
+            webChunks.push(chunk);
+        });
+        const webWorker = ApplicationRegistry.getGlobalWorker();
+        dispatchWorkerMessage({ type: 'response_chunk', id: webInit.requestId, chunk: 'web-part' }, webWorker);
+        dispatchWorkerMessage({ type: 'response_complete', id: webInit.requestId, status: 'ok' }, webWorker);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(webChunks).toContain('web-part');
+        expect(ApplicationRegistry.pendingStreamRequests.has(webInit.requestId)).toBe(false);
     });
 
     test('createWebInteractionRuntime switches mode, validates payloads, isolates per-task cancel, and settles on disconnect', async () => {
@@ -992,9 +1071,18 @@ describe('WebServerChannel disconnect & web core handlers', () => {
         expect(electronBuildTime.status).toBe('ok');
         expect(typeof electronBuildTime.data.time).toBe('string');
 
+        // 任务模式变化（含渠道/办公等非 GUI 切换路径）要广播给渲染端
+        const taskManagerState = GlobalState.getInstance().taskManagerState;
+        taskManagerState.notifyTaskModeChanged('task-mode', 'plan');
+        expect(broadcast).toHaveBeenCalledWith('mode:taskModeChanged', 'task-mode', 'plan');
+        broadcast.mockClear();
+
         for (const dispose of disposers.reverse()) {
             dispose();
         }
+        // 卸载后不再广播，避免残留监听器
+        taskManagerState.notifyTaskModeChanged('task-mode', 'solo');
+        expect(broadcast).not.toHaveBeenCalled();
         expect(ipcHandlers.size).toBe(0);
     });
 
@@ -1102,8 +1190,166 @@ describe('WebServerChannel disconnect & web core handlers', () => {
         await clientChannel.invoke('taskManager:unsubscribeTaskUpdate', taskId, subId);
         expect(task._fullyLoaded).toBe(false);
 
-        serverSocket.close();
+        const cached = await clientChannel.invoke<{ data: string }>('taskManager:subscribeTaskUpdate', taskId, true);
         taskManagerState.removeTask(taskId);
+        await expect(clientChannel.invoke('taskManager:unsubscribeTaskUpdate', taskId, cached.data)).resolves.toEqual({
+            status: 'ok',
+            data: false
+        });
+        serverSocket.close();
         await taskManagerState.flushAllPendingSaves();
+    });
+});
+
+describe('Web applicationRegistry:streamCall worker readiness lifecycle', () => {
+    function createFakeWebChannel() {
+        const handlers = new Map<string, (event: { senderId: string }, ...args: unknown[]) => unknown>();
+        let disconnectListener: ((clientId: string) => void) | undefined;
+        const subscribeClient = jest.fn();
+        const unsubscribeClient = jest.fn();
+        const sendTo = jest.fn();
+        const fake = Object.assign(Object.create(WebServerChannel.prototype), {
+            handle: (name: string, fn: (event: { senderId: string }, ...args: unknown[]) => unknown) => {
+                handlers.set(name, fn);
+            },
+            removeHandler: (name: string) => {
+                handlers.delete(name);
+            },
+            onClientDisconnect: (fn: (clientId: string) => void) => {
+                disconnectListener = fn;
+                return () => {
+                    disconnectListener = undefined;
+                };
+            },
+            subscribeClient,
+            unsubscribeClient,
+            sendTo
+        });
+        return {
+            fake: fake as WebServerChannel,
+            handlers,
+            subscribeClient,
+            unsubscribeClient,
+            sendTo,
+            disconnect: (clientId: string) => disconnectListener?.(clientId)
+        };
+    }
+
+    test('client disconnect during worker wait does not create orphan stream or send to worker', async () => {
+        class WebWorkerApp extends BaseApplication {
+            getName(): string {
+                return 'demo';
+            }
+            static getWorkerClass(): typeof BaseWorker {
+                return BaseWorker;
+            }
+        }
+        const origApps = ApplicationRegistry.applications;
+        const origWorker = ApplicationRegistry.globalWorker;
+        ApplicationRegistry.applications = new Map<string, BaseApplication>([['demo', new WebWorkerApp('demo')]]);
+        ApplicationRegistry.globalWorker = null;
+        ApplicationRegistry.pendingStreamRequests.clear();
+
+        const channel = createFakeWebChannel();
+        const dispose = registerWebApplicationRegistryExtras(channel.fake);
+        try {
+            const pending = Promise.resolve(
+                channel.handlers.get('applicationRegistry:streamCall')!(
+                    { senderId: 'client-gone' },
+                    'demo',
+                    'demoStream'
+                )
+            ) as Promise<{ status: string }>;
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            channel.disconnect('client-gone');
+
+            const postMessage = jest.fn();
+            ApplicationRegistry.globalWorker = { postMessage } as never;
+            const result = await pending;
+            expect(result.status).toBe('error');
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            expect(postMessage).not.toHaveBeenCalled();
+            expect(channel.subscribeClient).not.toHaveBeenCalled();
+            expect(channel.sendTo).not.toHaveBeenCalled();
+            expect(ApplicationRegistry.pendingStreamRequests.size).toBe(0);
+        } finally {
+            dispose();
+            ApplicationRegistry.applications = origApps;
+            ApplicationRegistry.globalWorker = origWorker;
+            ApplicationRegistry.pendingStreamRequests.clear();
+        }
+    });
+
+    test('workerless application is rejected before waiting for global worker', async () => {
+        class NoWorkerApp extends BaseApplication {
+            getName(): string {
+                return 'noworker';
+            }
+        }
+        const origApps = ApplicationRegistry.applications;
+        const origWorker = ApplicationRegistry.globalWorker;
+        ApplicationRegistry.applications = new Map<string, BaseApplication>([
+            ['noworker', new NoWorkerApp('noworker')]
+        ]);
+        ApplicationRegistry.globalWorker = null;
+
+        const channel = createFakeWebChannel();
+        const dispose = registerWebApplicationRegistryExtras(channel.fake);
+        try {
+            const result = await Promise.race([
+                Promise.resolve(
+                    channel.handlers.get('applicationRegistry:streamCall')!(
+                        { senderId: 'client-1' },
+                        'noworker',
+                        'ping'
+                    )
+                ),
+                new Promise((resolve) => setTimeout(() => resolve('waited-for-worker'), 200))
+            ]);
+            expect(result).toEqual({ status: 'error', message: 'worker noworker not found' });
+        } finally {
+            dispose();
+            ApplicationRegistry.applications = origApps;
+            ApplicationRegistry.globalWorker = origWorker;
+        }
+    });
+
+    test('startup timeout after worker wait leaves no orphan client state or stream registration', async () => {
+        class WebWorkerApp extends BaseApplication {
+            getName(): string {
+                return 'demo';
+            }
+            static getWorkerClass(): typeof BaseWorker {
+                return BaseWorker;
+            }
+        }
+        const origApps = ApplicationRegistry.applications;
+        const origWorker = ApplicationRegistry.globalWorker;
+        ApplicationRegistry.applications = new Map<string, BaseApplication>([['demo', new WebWorkerApp('demo')]]);
+        ApplicationRegistry.globalWorker = null;
+        ApplicationRegistry.pendingStreamRequests.clear();
+
+        const channel = createFakeWebChannel();
+        const dispose = registerWebApplicationRegistryExtras(channel.fake);
+        const readySpy = jest.spyOn(ApplicationRegistry, 'ensureGlobalWorkerReady').mockResolvedValue(false);
+        try {
+            const result = await channel.handlers.get('applicationRegistry:streamCall')!(
+                { senderId: 'client-timeout' },
+                'demo',
+                'demoStream'
+            );
+            expect(result).toEqual({ status: 'error', message: 'global worker not initialized yet' });
+            expect(channel.subscribeClient).not.toHaveBeenCalled();
+            expect(ApplicationRegistry.pendingStreamRequests.size).toBe(0);
+            // 断连清理在超时后调用也不应残留任何 activeStreams 或 pendingTimers
+            channel.disconnect('client-timeout');
+            expect(ApplicationRegistry.pendingStreamRequests.size).toBe(0);
+        } finally {
+            readySpy.mockRestore();
+            dispose();
+            ApplicationRegistry.applications = origApps;
+            ApplicationRegistry.globalWorker = origWorker;
+            ApplicationRegistry.pendingStreamRequests.clear();
+        }
     });
 });
