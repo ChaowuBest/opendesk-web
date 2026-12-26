@@ -775,6 +775,33 @@ test('主从布局：左栏栏头承载标题、排序与新建，与详情头�
     expect(reducedMotion).toContain('tm-back-history');
 });
 
+test('栏头宽度不足时优先收起排序入口，标题放得下时排序保持可见', async () => {
+    // jsdom 没有布局：直接给标题写入实测结果（scrollWidth 为完整文本宽，clientWidth 为可用宽）
+    const bar = find('.listbar');
+    const heading = find('h1.centerbar');
+    const measure = (scrollWidth: number, clientWidth: number) => {
+        Object.defineProperty(heading, 'scrollWidth', { value: scrollWidth, configurable: true });
+        Object.defineProperty(heading, 'clientWidth', { value: clientWidth, configurable: true });
+    };
+    const rerender = async () => {
+        events.get('globalTodosUpdated')!([plan, other]);
+        await tick();
+    };
+    // 标题完整显示时不收起排序（反例对照）
+    expect(bar.classList.contains('listbar-compact')).toBe(false);
+    measure(120, 80);
+    await rerender();
+    expect(bar.classList.contains('listbar-compact')).toBe(true);
+    // 栏头变宽后重新实测，标题完整显示时排序入口回到栏头
+    measure(120, 160);
+    await rerender();
+    expect(bar.classList.contains('listbar-compact')).toBe(false);
+    // 判定不残留：宽度再次不足时仍然收起
+    measure(120, 80);
+    await rerender();
+    expect(bar.classList.contains('listbar-compact')).toBe(true);
+});
+
 test('进入执行详情与返回列表播放过渡动画，结束后清理且普通刷新不重播', async () => {
     // 传入副本避免标读时修改模块级共享 runs 的 unread 字段、污染后续用例计数
     await history(runs.map((r) => ({ ...r })));

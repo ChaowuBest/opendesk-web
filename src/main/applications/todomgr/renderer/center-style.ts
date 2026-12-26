@@ -236,6 +236,11 @@ export const CENTER_CSS = `
     .plan-sort-slot {
         flex: none;
     }
+    /* 栏头宽度不足时优先收起排序入口：entry.ts 实测标题是否被截断后写入 listbar-compact，
+       让标题先完整显示；排序收起后标题仍放得下才出现，极窄宽度下标题继续走 truncate 兜底 */
+    .listbar.listbar-compact .plan-sort-slot {
+        display: none;
+    }
     /* 筛选/排序下拉复用设置界面同款 dropdown-select：触发器呈 28×28 图标按钮，弹层保持组件原生外观。
        规则放在同一 @scope 内，避免 scope 内 button:hover 规则按接近度压过弹层选项样式。 */
     .plan-sort-select .od-dropdown {

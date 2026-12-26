@@ -601,6 +601,7 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
     private list = new ExecutionList();
     private executing = new Set<string>();
     private layoutObserver?: ResizeObserver;
+    private listbarObserver?: ResizeObserver;
     private pageObserver?: IntersectionObserver;
     private updates?: typeof window.applicationAPI;
     private target?: { id?: string; taskId?: string };
@@ -677,6 +678,8 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
         this.planChange = undefined;
         this.deletingPlan = undefined;
         this.layoutObserver?.disconnect();
+        this.listbarObserver?.disconnect();
+        this.listbarObserver = undefined;
         this.pageObserver?.disconnect();
         this.revision++;
         this.disposeEditor();
@@ -945,6 +948,12 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             sortOptionsKey !== this.planSortOptionsKey ? sortOptions : undefined
         );
         this.planSortOptionsKey = sortOptionsKey;
+        // 栏头宽度随窗口缩放变化：实测标题是否被截断，不足时优先收起排序入口
+        if (typeof ResizeObserver !== 'undefined' && !this.listbarObserver) {
+            this.listbarObserver = new ResizeObserver(() => this.syncListbarFit());
+            this.listbarObserver.observe(root.querySelector<HTMLElement>('.listbar')!);
+        }
+        this.syncListbarFit();
         const nav = root.querySelector<HTMLElement>('.tasklist')!;
         if (
             change &&
@@ -1027,6 +1036,19 @@ class TodoMgrEntryWidget extends AgentOperableHTMLElement {
             const control = document.getElementById(focusId);
             if (control && content.contains(control)) control.focus({ preventScroll: true });
         }
+    }
+
+    /**
+     * 栏头宽度不足时优先收起排序入口（listbar-compact），标题只在排序让位后仍放不下时才截断。
+     * 是否截断按当前 locale 实测（scrollWidth/clientWidth），先撤掉收起状态再量，避免残留上一次的判定。
+     */
+    private syncListbarFit() {
+        const nav = this.querySelector<HTMLElement>('.tasklist');
+        const heading = nav?.querySelector<HTMLElement>('.centerbar');
+        const bar = nav?.querySelector<HTMLElement>('.listbar');
+        if (!nav || !heading || !bar) return;
+        bar.classList.remove('listbar-compact');
+        if (heading.scrollWidth > heading.clientWidth + 1) bar.classList.add('listbar-compact');
     }
 
     private setTodos(todos: (GlobalTodo | Pick<GlobalTodo, 'id' | 'title'>)[]) {

@@ -100,3 +100,9 @@ test('排序触发器常态 28×28，与栏头其它控件等大', () => {
     expect(firstValue('.plan-sort-select .od-dropdown-control', 'width')).toBe('28px');
     expect(firstValue('.plan-sort-select .od-dropdown-control', 'height')).toBe('28px');
 });
+
+test('栏头收起排序入口时整块隐藏，标题优先占用宽度', () => {
+    // 宽度不足时先收起排序（entry.ts 实测标题截断后写入 listbar-compact），
+    // 因此隐藏必须落在排序槽本身，标题的 truncate 只在极窄宽度下兜底。
+    expect(firstValue('.listbar.listbar-compact .plan-sort-slot', 'display')).toBe('none');
+});
