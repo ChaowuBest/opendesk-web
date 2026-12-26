@@ -9,6 +9,12 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import {
+    automationAnswerBody,
+    finalAnswer,
+    isAutomationPrompt,
+    isFirstAutomationTurn
+} from '../../../common/automation.js';
 import type { TaskManagerState, TaskState, TurnInteractionBinding } from '../../aikernel/states/tasks.js';
 import { UserMessage, AssistantMessage, ImageMessagePart, imageToDataUri } from '../../aikernel/messages.js';
 import { t } from './locale/index.js';
@@ -17,7 +23,7 @@ import { BaseToolset } from '../../aikernel/tool.js';
 import { logger } from '../../utils/logger.js';
 import { LLM } from '../../aikernel/llm.js';
 import { Setting } from '../../utils/setting.js';
-import type { Participant } from '../../aikernel/types/index.js';
+import { getDeliveryTarget, type Participant } from '../../aikernel/types/participant.js';
 import type { InboundChannelMessage } from './types.js';
 import { switchTaskMode } from '../../aikernel/task/mode.js';
 import { createChannelDenyPermissionProvider } from './channel-task-interactions.js';
@@ -92,14 +98,11 @@ const claimedTerminalErrors = new WeakSet<object>();
 export function extractChannelReply(task: TaskState, delivery?: 'hook' | 'fallback'): ChannelReply | null {
     if (delivery === 'fallback' && task.task_status !== 'stopped') return null;
     // 找到最后一条非 internal 的 UserMessage
-    let lastUserMsgIdx = -1;
-    for (let i = task.chat_context.messages.length - 1; i >= 0; i--) {
-        const msg = task.chat_context.messages[i];
-        if (msg.role === 'user' && !(msg as any).internal) {
-            lastUserMsgIdx = i;
-            break;
-        }
-    }
+    const messages = task.chat_context.messages;
+    const automation = task.origin?.type === 'automation';
+    const lastUserMsgIdx = messages.findLastIndex((msg) =>
+        automation ? isAutomationPrompt(msg) : msg.role === 'user' && !msg.internal
+    );
     if (lastUserMsgIdx === -1) return null;
 
     // 收集该 UserMessage 之后的所有 AssistantMessage
@@ -126,22 +129,29 @@ export function extractChannelReply(task: TaskState, delivery?: 'hook' | 'fallba
                 }
             }
         }
-        // 最后一条文本覆盖前面的
-        for (let j = msg.content.length - 1; j >= 0; j--) {
-            const part = msg.content[j];
-            if (part.type === 'text' && (part as any).text) {
-                lastText = (part as any).text;
-                break;
-            }
+        // 普通对话沿用最后一条非空文本，自动化仅投递最终回答。
+        if (!automation) {
+            const part = msg.content.findLast((p) => p.type === 'text' && p.text);
+            if (part?.type === 'text') lastText = part.text;
         }
     }
 
-    let text = lastText.trim();
-
     // error part 收尾时附加用户可读错误说明（分类文案见 buildErrorReply，原始消息保持插值）
     const lastAssistantMsg = relevantAssistantMessages[relevantAssistantMessages.length - 1];
-    const lastPart =
-        lastAssistantMsg.content.length > 0 ? lastAssistantMsg.content[lastAssistantMsg.content.length - 1] : undefined;
+    const lastPart = lastAssistantMsg.content.at(-1);
+    let text = automation ? finalAnswer(lastAssistantMsg.content).text : lastText.trim();
+    // 只有自动化首轮附带内部摘要。普通消息和用户追问中同形的 JSON 仍原样发送。
+    if (
+        automation &&
+        isFirstAutomationTurn(messages) &&
+        messages.some(
+            (message) =>
+                message.role === 'user' && message.internal && message.metadata?.origin?.reason === 'automation_run'
+        )
+    ) {
+        text = automationAnswerBody(text);
+    }
+    if (!text.trim()) text = '';
     const endsWithError = lastPart?.type === 'error';
     if (delivery === 'fallback' && !endsWithError) return null;
     if (lastPart && lastPart.type === 'error') {
@@ -279,12 +289,13 @@ export class ChannelMessageRouter {
         const tasks = new Map(this.taskManagerState.tasks.map((task) => [task.task_id, task]));
         const channels = new Set<string>();
         for (const task of tasks.values()) {
-            if (task.origin?.type === 'channel') channels.add(task.origin.channel);
+            const target = getDeliveryTarget(task.origin);
+            if (target) channels.add(target.channel);
         }
         const bindings: { task: TaskState; session: ChannelSessionRef }[] = [];
         for (const bound of this.registry.listBindings(channels)) {
             const task = tasks.get(bound.entry.taskId);
-            if (task?.origin?.type !== 'channel') continue;
+            if (!task || !getDeliveryTarget(task.origin)) continue;
             bindings.push({ task, session: this.sessionRef(bound.channelId, bound.accountId, bound.recipientId) });
         }
         return bindings;
@@ -442,7 +453,7 @@ export class ChannelMessageRouter {
 
             // 复用时先刷新绑定活动时间，即使后续 submitAndWaitForReply 失败时间基准仍正确
             this.registry.touch(message.channelId, message.accountId, recipientId);
-            // 本次消息所属的会话成为任务的渠道出口：渠道回复由 afterFinishTurn 按 task.origin 投递，
+            // 本次消息所属的会话成为任务的渠道出口：渠道回复由 afterFinishTurn 按当前渠道出口投递，
             // 复用到桌面端或其他会话的任务（/switch 之后）时若不接管，用户只会看到沉默。
             await this.adoptChannelOrigin(task, {
                 channel: message.channelId,
@@ -602,8 +613,8 @@ export class ChannelMessageRouter {
             { channelId: string; accountId: string; recipientId: string; taskId: string; at: number }
         >();
         for (const task of this.taskManagerState.tasks) {
-            const origin = task.origin;
-            if (origin?.type !== 'channel') continue;
+            const origin = getDeliveryTarget(task.origin);
+            if (!origin) continue;
             const at = taskActivityAt(task);
             const key = `${origin.channel}:${origin.accountId}:${origin.recipientId}`;
             const existing = latest.get(key);
@@ -712,9 +723,9 @@ export class ChannelMessageRouter {
 
     /** 把任务的渠道出口（origin）改为指定会话；已有相同 origin 时不做任何事。 */
     private async adoptChannelOrigin(task: TaskState, origin: Omit<Participant, 'type'>): Promise<void> {
-        const current = task.origin;
+        const current = getDeliveryTarget(task.origin);
         if (
-            current?.type === 'channel' &&
+            current &&
             current.channel === origin.channel &&
             current.accountId === origin.accountId &&
             current.recipientId === origin.recipientId &&
@@ -729,7 +740,9 @@ export class ChannelMessageRouter {
             const runtime = this.getAccountRuntime?.(origin.channel, origin.accountId);
             await this.initChannelHarness(task, task.workspace || runtime?.workspace || this.workspace);
         }
-        task.origin = { type: 'channel', ...origin };
+        const target: Participant = { type: 'channel', ...origin };
+        if (task.origin?.type === 'automation') task.origin.delivery = target;
+        else task.origin = target;
         task.persistLater();
         logger.info(
             `[router] 任务 ${task.task_id} 的渠道出口切换为 ${origin.channel}:${origin.accountId}:${origin.recipientId}`

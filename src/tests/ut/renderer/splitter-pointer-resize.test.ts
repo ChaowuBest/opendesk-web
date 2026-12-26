@@ -129,11 +129,15 @@ describe('分割线触摸拖动：其它面板接线', () => {
         expect(source).not.toContain("resizer.addEventListener('mousedown'");
     });
 
-    test('全局待办应用分割线使用指针事件', () => {
+    test('自动化计划栏按中心可用宽度切换到选择器', () => {
         const source = read('src/main/applications/todomgr/renderer/entry.ts');
-        expect(source).toContain("resizer.addEventListener('pointerdown'");
-        expect(source).not.toContain("resizer.addEventListener('mousedown'");
-        expect(source).toContain('data-od-no-longpress="1"');
+        expect(source).toContain('taskselector');
+        expect(source).not.toContain('resizer.addEventListener');
+        expect(source).toContain('planbar.innerHTML = markup.picker');
+        expect(source).toContain('@max-[691px]:flex-col');
+        expect(read('src/main/applications/todomgr/renderer/center-style.ts')).toMatch(
+            /@container\s*\(max-width: 691px\)\s*\{\s*\.planbar:not\(\[data-empty\]\)\s*\{[^}]*display:\s*flex/
+        );
     });
 
     test('taskview 右侧面板分割线颜色跟随主题，不硬编码浅色', () => {

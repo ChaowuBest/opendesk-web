@@ -162,9 +162,14 @@ export interface TaskManagerApiContract {
     listFrontendTailCardSections: (taskId: string) => Promise<any>;
     setFrontendTailCardSection: (taskId: string, id: string, content: string) => Promise<void>;
     removeFrontendTailCardSection: (taskId: string, id: string) => Promise<void>;
-    previewTaskImport: () => Promise<any>;
+    previewTaskImport: (mode?: 'import' | 'codex') => Promise<any>;
     discardTaskImport: (token: string) => Promise<void>;
-    importTaskBundle: (token: string, selectedIds: unknown, workspace?: string) => Promise<any>;
+    importTaskBundle: (
+        token: string,
+        selectedIds: unknown,
+        workspace?: string,
+        tools?: boolean | 'compact'
+    ) => Promise<any>;
     exportTaskBundle: (selectedIds: unknown) => Promise<any>;
     exportTaskToHtml: (taskId: string) => Promise<any>;
     exportTask: (taskId: string, filePath?: string) => Promise<any>;

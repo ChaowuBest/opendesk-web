@@ -25,6 +25,8 @@ import '../components/taskview.js';
 import '../components/splitter.js';
 
 import './application-host.ts';
+import { openAutomationConfig } from '../../main/applications/todomgr/renderer/conversation.js';
 
+document.addEventListener('click', openAutomationConfig);
 window.Alpine = Alpine;
 Alpine.start();

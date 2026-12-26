@@ -89,6 +89,32 @@ describe('agent-input attachment support', () => {
         };
     });
 
+    test.each([false, true])('drop skips missing and stale paths (async: %s)', async (asyncPath) => {
+        const pathFor = ({ name }: File) => (name === 'A&B.txt' ? '' : '/tmp/' + name);
+        const getFilePath = asyncPath ? async (file: File) => pathFor(file) : pathFor;
+        const getPathType = jest.fn(async () => 'file');
+        const sendNotification = jest.fn();
+        Object.assign(window, { fsAPI: { getFilePath, getPathType }, notificationAPI: { sendNotification } });
+        const input = document.createElement('agent-input');
+        Object.defineProperty(input, 'isConnected', { value: true });
+        input.render();
+        const drop = (...names: string[]) => {
+            const dataTransfer = { files: names.map((name) => new File([], name)) };
+            const event = Object.assign(new Event('drop', { bubbles: true }), { dataTransfer });
+            input.querySelector('textarea')!.dispatchEvent(event);
+            return new Promise<void>((resolve) => setImmediate(resolve));
+        };
+        await drop('A&B.txt', 'report.csv');
+        expect(getPathType.mock.calls).toEqual([['/tmp/report.csv']]);
+        expect(sendNotification).toHaveBeenCalledTimes(1);
+        expect(sendNotification.mock.calls[0][3]).toBe('A&amp;B.txt');
+        expect(input.querySelector('.agent-input-file-tag-name')?.textContent).toBe('report.csv');
+        const pending = drop('late.txt');
+        input.taskId = 'next';
+        await pending;
+        expect(input.querySelectorAll('.agent-input-file-tag-name')).toHaveLength(1);
+    });
+
     test('accepts every attachment extension reported by the main process', async () => {
         const input = document.createElement('agent-input') as HTMLElement & {
             attachedFilePaths: string[];

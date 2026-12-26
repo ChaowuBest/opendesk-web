@@ -9,6 +9,7 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { ordinaryTasks } from '../../../common/automation.js';
 import fs from 'fs';
 import path from 'path';
 import { t } from '../../../locale/index.js';
@@ -31,7 +32,7 @@ import type { PermissionEnforcer, PermissionPromptProvider } from '../security/p
 import { getPlatform } from '../../../platforms/base.js';
 import { AgentRegistry } from '../agents/registry.js';
 import type { AgentDecl, ModeDecl } from '../agents/common.js';
-import type { Participant } from '../types/index.js';
+import type { TaskOrigin } from '../types/participant.js';
 import type { ReasoningEffort } from '../types/reasoning.js';
 import {
     TaskState,
@@ -73,6 +74,7 @@ type PendingTaskMemoryRelease =
 
 type TaskIndexEntry = ReturnType<TaskState['toIndexJSON']>;
 type TaskIndexRow = TaskIndexEntry | Pick<TaskIndexEntry, 'task_id'>;
+type CreateTaskOptions = { internal?: boolean; taskName?: string; background?: boolean };
 type TaskListWriteOptions = { excludedTaskIds?: ReadonlySet<string> };
 type TaskFileIndexSnapshot = { revision: string; entry: TaskIndexEntry };
 type TaskDirectoryScan = { manager: TaskManagerState; revisions: Map<string, string> };
@@ -1048,9 +1050,11 @@ export class TaskManagerState {
      * @returns {SimplifiedTaskSnapshot[]} the list of tasks
      */
     getTaskList() {
-        return this.tasks
-            .filter((task) => !this._taskDeletionMarkers?.has(task.task_id))
-            .map((task) => task.toSimplifiedJSON());
+        return this.getListedTaskStates().map((task) => task.toSimplifiedJSON());
+    }
+
+    getListedTaskStates(): TaskState[] {
+        return this.tasks.filter((task) => !this._taskDeletionMarkers?.has(task.task_id));
     }
 
     /**
@@ -1177,11 +1181,13 @@ export class TaskManagerState {
     }
 
     /** Create a task from user request. */
-    createTask(
-        model?: string,
-        options: { internal?: boolean; taskName?: string; background?: boolean } = {}
-    ): TaskState {
+    createTask(model?: string, options: CreateTaskOptions = {}): TaskState {
         const task = new TaskState(this);
+        this.publishNewTask(task, model, options);
+        return task;
+    }
+
+    private publishNewTask(task: TaskState, model: string | undefined, options: CreateTaskOptions): void {
         this._locallyCreatedTasks.add(task);
         task.idlePruneAllowed = true;
         task.name_pending = options.taskName === undefined;
@@ -1205,7 +1211,6 @@ export class TaskManagerState {
         }
         this.save();
         this.publishTaskListUpdate();
-        return task;
     }
 
     scheduleBackgroundTaskMemoryRelease(task: TaskState): void {
@@ -1580,10 +1585,11 @@ export class TaskManagerState {
         prompt: string,
         options?: {
             workspace?: string;
-            origin?: Participant;
+            origin?: TaskOrigin;
             model?: string;
             reasoningEffort?: ReasoningEffort;
             taskName?: string;
+            beforePublish?: (task: TaskState) => Promise<void>;
         }
     ): Promise<TaskState> {
         let agentDecl: AgentDecl;
@@ -1604,8 +1610,11 @@ export class TaskManagerState {
         // 获取 workspace
         const workspace = options?.workspace || getPlatform().getEffectiveWorkspace();
 
-        // 创建任务
-        const task = this.createTask(options?.model, { taskName: options?.taskName, background: true });
+        // 首次发布就要有来源和运行归属，避免侧栏先把它当作普通对话。
+        const task = new TaskState(this);
+        task.origin = options?.origin;
+        if (options?.beforePublish) await options.beforePublish(task);
+        this.publishNewTask(task, options?.model, { taskName: options?.taskName, background: true });
         try {
             await this.initializeAgentTask(task, agentDecl, activeMode, workspace, prompt, options);
             return task;
@@ -1629,17 +1638,12 @@ export class TaskManagerState {
         }
         task.agentId = agentDecl.agentId;
 
-        // 设置 origin（需在 submitUserMessage 之前，以便 buildToolsets 中 isAvailable 能读取）
-        if (options?.origin) {
-            task.origin = options.origin;
-        }
-
         // 先初始化 harness（设置 workspace、权限引擎等），
         // 这样 createSystemPrompt 中的 taskCtx.getWorkspace() 才能返回正确值
         await this.initHarness(task, workspace, activeMode);
 
         // initHarness 设置了 task.workspace，需要立即通知前端更新工具栏副标题，
-        // 否则前端在 createTask 发出的 taskListUpdate 中看到的是空 workspace，
+        // 否则前端在 publishNewTask 发出的 taskListUpdate 中看到的是空 workspace，
         // 导致工具栏短暂显示全局工作区后才刷新为任务指定的工作区
         this.publishTaskListUpdate();
 
@@ -1652,7 +1656,10 @@ export class TaskManagerState {
 
         // 提交用户消息
         const submission = await task.submitUserMessage(prompt);
-        if (submission.status === 'error' && task.task_status === 'waiting') task.stop('system');
+        if (submission.status === 'error') {
+            if (options?.origin?.type === 'automation') throw new Error(t(submission.messageKey));
+            if (task.task_status === 'waiting') task.stop('system');
+        }
     }
     /**
      * Create a sub-task for tool isolation (新增方法)
@@ -1677,17 +1684,27 @@ export class TaskManagerState {
             return [];
         }
 
+        return this.removeTaskTrees([taskToRemove]);
+    }
+
+    /** 多个根任务共享子树去重、索引锁和一次列表更新。 */
+    removeTaskTrees(roots: readonly TaskState[]): string[] {
+        const children = new Map<string, TaskState[]>();
+        for (const task of this.tasks) {
+            if (!task.parent_id) continue;
+            const siblings = children.get(task.parent_id) ?? [];
+            siblings.push(task);
+            children.set(task.parent_id, siblings);
+        }
         const subtree: TaskState[] = [];
         const visited = new Set<string>();
         const visit = (task: TaskState) => {
             if (visited.has(task.task_id)) return;
             visited.add(task.task_id);
-            for (const child of this.tasks) {
-                if (child.parent_id === task.task_id) visit(child);
-            }
+            for (const child of children.get(task.task_id) ?? []) visit(child);
             subtree.push(task);
         };
-        visit(taskToRemove);
+        for (const root of roots) visit(root);
         return this.removeTasks(subtree);
     }
 
@@ -1799,6 +1816,10 @@ export class TaskManagerState {
         }
     }
 
+    clearOrdinaryTasks(): string[] {
+        return this.removeTasks(ordinaryTasks(this.tasks));
+    }
+
     /**
      * Remove all tasks from the task manager
      */
@@ -1847,7 +1868,7 @@ export class TaskManagerState {
     }
 
     private isBackgroundTask(task: TaskState): boolean {
-        return this._backgroundTasks.has(task) || task.parent_id !== null || task.origin?.type === 'channel';
+        return this._backgroundTasks.has(task) || task.parent_id !== null || !!task.origin;
     }
 
     /** Look up task metadata without materializing the conversation. */

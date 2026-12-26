@@ -406,6 +406,7 @@ export function installApplicationFrameProxies(applicationBundleName: string): b
             'modeAPI',
             'nodeAPI',
             'applicationRegistryAPI',
+            'fsAPI',
             'notificationAPI',
             'globalControlAPI',
             'quickpassAPI'

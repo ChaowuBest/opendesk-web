@@ -75,6 +75,14 @@ declare module 'search-index';
 declare module 'proper-lockfile' {
     const lockfile: {
         lockSync(file: string, options?: { realpath?: boolean; stale?: number }): () => void;
+        lock(
+            file: string,
+            options?: {
+                realpath?: boolean;
+                stale?: number;
+                retries?: { retries: number; factor: number; minTimeout: number; maxTimeout: number };
+            }
+        ): Promise<() => Promise<void>>;
     };
     export default lockfile;
 }

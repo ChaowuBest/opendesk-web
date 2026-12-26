@@ -1,5 +1,7 @@
+import { conversationOptions } from '../../../main/applications/todomgr/renderer/conversation.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
+import { initializeSidebarLayout, isSidebarCollapsed } from '../../../renderer/sidebarLayout.js';
 
 /**
  * 组件内部会为流式渲染、目标刷新防抖、面板动画等调度真实定时器；linkedom
@@ -1760,7 +1762,7 @@ describe('task-view message queue', () => {
 
         expect(artifacts.style.width).toBe('70%');
         expect(artifacts.style.transition).toContain('width');
-        expect(collapseRequests).toEqual([{ collapsed: true, persist: false }]);
+        expect(collapseRequests).toMatchObject([{ collapsed: true, persist: false }]);
 
         taskView.dispatchEvent(
             new CustomEvent('workspace-focus-layout-change', { detail: { active: false, fullscreen: false } })
@@ -1812,41 +1814,31 @@ describe('task-view message queue', () => {
         taskView.task_id = 'task-fullscreen';
         taskView.render();
         const artifacts = taskView.querySelector('task-artifacts')!;
-        const splitter = document.createElement('splitter-widget');
-        document.body.append(splitter);
-        const collapseRequests: Array<{ collapsed: boolean; persist: boolean }> = [];
-        const onCollapseRequest = (event: Event) => {
-            const detail = (event as CustomEvent<{ collapsed: boolean; persist: boolean }>).detail;
-            collapseRequests.push(detail);
-            splitter.toggleAttribute('collapsed', detail.collapsed);
-        };
-        document.addEventListener('sidebar-collapse-request', onCollapseRequest);
+        const root = document.createElement('div');
+        root.id = 'app-root';
+        root.innerHTML = '<splitter-widget></splitter-widget><div id="main-sidebar"></div>';
+        document.body.append(root);
+        const sidebar = initializeSidebarLayout()!;
+        const fullscreen = (detail: boolean) =>
+            artifacts.dispatchEvent(new CustomEvent('panel-fullscreen-change', { detail, bubbles: true }));
 
         try {
             taskView.dispatchEvent(
                 new CustomEvent('workspace-focus-layout-change', { detail: { active: true, fullscreen: true } })
             );
-            splitter.toggleAttribute('collapsed', wasCollapsed);
-            collapseRequests.length = 0;
+            if (!wasCollapsed) sidebar.setCollapsed(false);
+            fullscreen(true);
+            expect(isSidebarCollapsed()).toBe(true);
+            fullscreen(false);
+            expect(isSidebarCollapsed()).toBe(wasCollapsed);
 
-            artifacts.dispatchEvent(new CustomEvent('panel-fullscreen-change', { detail: true, bubbles: true }));
-
-            expect(splitter.hasAttribute('collapsed')).toBe(true);
-
-            artifacts.dispatchEvent(new CustomEvent('panel-fullscreen-change', { detail: false, bubbles: true }));
-
-            expect(splitter.hasAttribute('collapsed')).toBe(wasCollapsed);
-            expect(collapseRequests).toEqual(
-                wasCollapsed
-                    ? []
-                    : [
-                          { collapsed: true, persist: false },
-                          { collapsed: false, persist: false }
-                      ]
-            );
+            fullscreen(true);
+            sidebar.setCollapsed(false);
+            fullscreen(false);
+            expect(isSidebarCollapsed()).toBe(false);
         } finally {
-            document.removeEventListener('sidebar-collapse-request', onCollapseRequest);
-            splitter.remove();
+            sidebar.destroy();
+            root.remove();
         }
     });
 
@@ -2062,7 +2054,39 @@ describe('task-view message queue', () => {
         expect(unsubscribeTaskUpdate).toHaveBeenCalledWith('embedded-task', 'subscription-late');
     });
 
-    async function createStreamingSubscription() {
+    test.each(['queue', 'steer'])('离页后按原期次排队，失败重开沿用提交 ID (%s)', async (mode) => {
+        const { view, receive } = await createStreamingSubscription('run-a');
+        view._snapshotTaskUpdateSequence = 12;
+        const result = jest.fn<NonNullable<typeof window.taskManagerAPI.submitMessageResult>>();
+        result.mockResolvedValue({ status: 'error', message: 'failed' });
+        window.taskManagerAPI.submitMessageResult = result;
+        view._steeringTurnId = 'turn';
+        window.taskManagerAPI.steerMessage = async () => ({ status: 'error', code: 'settling' });
+        const detail = { message: '追问' };
+        const pending = mode === 'steer' ? view._submitSteeringInput(detail) : view.addToMessageQueue(detail);
+        view.remove();
+        await pending;
+        receive({ ...streamedText('old', 'stopped'), task_update_sequence: 11 });
+        expect(result).not.toHaveBeenCalled();
+        receive({ ...streamedText('done', 'stopped'), task_update_sequence: 13 });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(result).toHaveBeenCalledTimes(1);
+        expect(result.mock.calls[0][1]).toMatchObject({ automationRunId: 'run-a' });
+        const { view: next } = await createStreamingSubscription('run-b');
+        window.taskManagerAPI.submitMessage = submitMessage;
+        expect(next.messageQueue[0].submissionContext.automationRunId).toBe('run-a');
+        next._handleTaskStatusUpdate('stopped');
+        expect(submitMessage).not.toHaveBeenCalled();
+        await next.sendQueueMessageImmediately(next.messageQueue[0].id);
+        expect(submitMessage.mock.calls[0][1]).toMatchObject(result.mock.calls[0][1]);
+        expect(next.messageQueue).toHaveLength(0);
+        next._applyInputQueueState({ returned_user_inputs: [{ id: 'input', text: '补充' }] });
+        await next.sendQueueMessageImmediately('input');
+        expect(submitMessage.mock.calls[1][1]).toMatchObject({ automationRunId: 'run-b', returnedInputId: 'input' });
+        next.remove();
+    });
+
+    async function createStreamingSubscription(runId?: string) {
         let receive!: (progress: Record<string, unknown>) => void;
         window.taskManagerAPI = {
             getFullTask: jest.fn(async () => ({ task_status: 'running', chat_context: { messages: [] } })),
@@ -2075,6 +2099,7 @@ describe('task-view message queue', () => {
             unsubscribeTaskUpdate: jest.fn(async () => undefined)
         };
         const view = document.createElement('task-view') as any;
+        if (runId) Object.assign(view, conversationOptions({ id: runId, automationId: 'daily' }));
         view.setAttribute('task_id', 'stream-task');
         view.setAttribute('embedded', '');
         const ready = new Promise<void>((resolve) => {

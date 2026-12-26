@@ -33,6 +33,15 @@ import { bringMainWindowToForeground } from './window-close.js';
 
 /** 主窗口解析器，由 Electron 入口注入；未注入时点击通知不做唤起与跳转 */
 let mainWindowResolver: (() => BrowserWindow | null) | null = null;
+let allowFocusFallback: ((taskId: string) => boolean) | undefined;
+
+// 嵌入任务只在明确点击通知时回到宿主，不能由窗口获焦打开普通对话。
+const taskNotificationCommands = new Map<string, string>();
+
+export function registerTaskNotificationCommand(taskId: string, command: string): () => void {
+    taskNotificationCommands.set(taskId, command);
+    return () => taskNotificationCommands.delete(taskId);
+}
 
 /**
  * 待打开任务：通知发出后等待用户点回来的任务，按 taskId 去重。
@@ -96,8 +105,12 @@ export interface TaskNotificationOptions {
  * 顺带把「主窗口获得焦点」挂成兜底入口：通知 click 未投递时，用户点通知唤起的
  * 窗口同样会触发 focus，据此仍能跳转到请求所属任务。
  */
-export function registerNotificationMainWindowResolver(resolver: () => BrowserWindow | null): void {
+export function registerNotificationMainWindowResolver(
+    resolver: () => BrowserWindow | null,
+    allowFallback?: (taskId: string) => boolean
+): void {
     mainWindowResolver = resolver;
+    allowFocusFallback = allowFallback;
     registerFocusFallback();
 }
 
@@ -113,7 +126,8 @@ export function showTaskNotification(options: TaskNotificationOptions): void {
     if (!Notification.isSupported()) return;
 
     const taskId = normalizeTaskId(options.taskId);
-    if (taskId) {
+    const command = taskId ? taskNotificationCommands.get(taskId) : undefined;
+    if (taskId && !command) {
         pruneExpiredPendingTasks();
         // 同一任务可能连续弹出多条（如 AskUser 一轮多问），去重避免兜底路径重复跳转
         pendingOpenTasks.set(taskId, Date.now() + PENDING_OPEN_TASK_TTL_MS);
@@ -137,7 +151,7 @@ export function showTaskNotification(options: TaskNotificationOptions): void {
             // 交给 click 自己跳。唤起窗口触发的 focus 兜底若还看到别的残留记录，
             // 会在 click 之后又跳一次，最终落在哪个任务取决于定时器注册顺序。
             pendingOpenTasks.clear();
-            focusMainWindowForTask(taskId);
+            focusMainWindowForTask(taskId, command);
         });
         // 通知被系统关闭或推送失败后都不会再有点击，可以释放引用；留在通知中心的情况仍由 TTL 兜底
         notification.on('close', release);
@@ -192,7 +206,7 @@ export function openTaskInMainWindow(taskId: string): void {
  * 规避处理：否则通知点击后窗口可能只闪任务栏图标，看起来像「点了没反应」。
  * macOS 上 show() 恢复隐藏窗口后可能不会激活应用，因此随后还要在应用层激活一次。
  */
-function focusMainWindowForTask(taskId?: string | null): void {
+function focusMainWindowForTask(taskId?: string | null, command?: string): void {
     const win = mainWindowResolver?.() ?? null;
     if (!win || win.isDestroyed()) {
         logger.warn('system notification clicked but no main window is available');
@@ -205,7 +219,7 @@ function focusMainWindowForTask(taskId?: string | null): void {
     }
 
     if (taskId) {
-        dispatchOpenTask(win, taskId);
+        dispatchOpenTask(win, taskId, command);
     }
 }
 
@@ -219,7 +233,7 @@ const focusFallbackHandler = (_event: unknown, win: BrowserWindow): void => {
     const main = mainWindowResolver?.() ?? null;
     if (!main || main.isDestroyed() || win !== main) return;
     const taskId = takeSolePendingTask();
-    if (!taskId) return;
+    if (!taskId || allowFocusFallback?.(taskId) === false) return;
     logger.info(`main window focused with pending task ${taskId}, opening it`);
     dispatchOpenTask(main, taskId);
 };
@@ -281,10 +295,12 @@ export function clearPendingOpenTasks(taskId?: string | null): void {
  *
  * 主窗口从最小化/隐藏恢复是异步的，延迟后再发，避免 IPC 在窗口恢复期间被丢弃。
  */
-function dispatchOpenTask(win: BrowserWindow, taskId: string): void {
+function dispatchOpenTask(win: BrowserWindow, taskId: string, command?: string): void {
     setTimeout(() => {
         if (win.isDestroyed()) return;
-        const delivered = safeSendToWebContents(win.webContents, 'command:openTask', taskId);
-        logger.info(`dispatched command:openTask for task ${taskId}, delivered=${delivered}`);
+        if (command && taskNotificationCommands.get(taskId) !== command) return;
+        const channel = 'command:' + (command ?? 'openTask');
+        const delivered = safeSendToWebContents(win.webContents, channel, taskId);
+        logger.info(`dispatched ${channel} for task ${taskId}, delivered=${delivered}`);
     }, OPEN_TASK_DELAY_MS);
 }

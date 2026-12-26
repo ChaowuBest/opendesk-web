@@ -630,13 +630,15 @@ describe('任务下拉与提交联动', () => {
         document.body.innerHTML = '';
     });
 
-    it('反馈附件候选排除已归档任务', async () => {
+    it('反馈附件候选排除已归档任务和自动化子树', async () => {
         const { showFeedbackModal } = await import('../../../renderer/components/feedbackModal.js');
         const original = window.taskManagerAPI;
         Object.assign(window, {
             taskManagerAPI: {
                 getTaskList: async () => [
                     { task_id: 'hidden', task_name: 'Archived' },
+                    { task_id: 'run', task_name: 'Report', origin: { type: 'automation' } },
+                    { task_id: 'child', task_name: 'Child', parent_id: 'run' },
                     { task_id: 'visible', task_name: 'Visible' }
                 ],
                 getTaskView: async () => ({ archived_tasks: ['hidden'] })

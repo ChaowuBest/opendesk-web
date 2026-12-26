@@ -9,6 +9,8 @@
  * See the Mulan PSL v2 for more details.
  */
 
+import { MAX_SIDEBAR_WIDTH_RATIO } from '../sidebarLayout.js';
+
 const DEFAULT_SIDEBAR_WIDTH = 316;
 
 class SplitterWidget extends HTMLElement {
@@ -57,7 +59,6 @@ class SplitterWidget extends HTMLElement {
 
     setCollapsed(collapsed) {
         this.toggleAttribute('collapsed', !!collapsed);
-        this._syncCollapsedState();
     }
 
     render() {
@@ -137,6 +138,8 @@ class SplitterWidget extends HTMLElement {
                 opacity: 0;
                 pointer-events: none;
             }
+            /* 启动占位淡出前，侧栏应已落到当前窗口宽度对应的布局。 */
+            :host-context([inert]) :is(#leftPanel, .resizer),
             :host([resizing]) #leftPanel,
             :host([resizing]) .resizer {
                 transition: none;
@@ -267,7 +270,7 @@ class SplitterWidget extends HTMLElement {
         const leftWidth = pointerX;
 
         const minWidth = 200;
-        const maxWidth = containerWidth * 0.85;
+        const maxWidth = containerWidth * MAX_SIDEBAR_WIDTH_RATIO;
 
         if (leftWidth < minWidth || leftWidth > maxWidth) return;
 

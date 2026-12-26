@@ -171,7 +171,7 @@ class TaskTransferDialog {
             } else {
                 const tasks = await window.taskManagerAPI.getTaskList();
                 this.entries = tasks
-                    .filter((task) => !task.parent_id && !task.internal)
+                    .filter((task) => !task.parent_id && !task.internal && task.origin?.type !== 'automation')
                     .map((task) => ({
                         id: task.task_id,
                         name: task.task_name || '',

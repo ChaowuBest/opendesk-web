@@ -18,13 +18,16 @@ import { getTaskArtifactDirectory, getTaskDirectory, setCustomOpendeskDirectory 
 
 describe('task artifacts cleanup on delete', () => {
     let directory: string;
+    let manager: TaskManagerState;
     beforeEach(() => {
         directory = fs.mkdtempSync(path.join(os.tmpdir(), 'od-task-artifacts-cleanup-'));
         setCustomOpendeskDirectory(directory);
         fs.mkdirSync(path.join(directory, 'tasks'), { recursive: true });
+        manager = new TaskManagerState();
     });
-    afterEach(() => {
+    afterEach(async () => {
         jest.restoreAllMocks();
+        await manager.flushAllPendingSaves();
         setCustomOpendeskDirectory(undefined);
         fs.rmSync(directory, { recursive: true, force: true });
     });
@@ -51,7 +54,6 @@ describe('task artifacts cleanup on delete', () => {
     }
 
     test('removeTask deletes the task json, the whole artifacts tree, and legacy dirs', () => {
-        const manager = new TaskManagerState();
         const task = new TaskState(manager);
         task.task_id = 'cleanup-target';
         task.task_name = 'cleanup target';
@@ -65,7 +67,6 @@ describe('task artifacts cleanup on delete', () => {
     });
 
     test('removeTask cleans up child tasks recursively (artifacts included)', () => {
-        const manager = new TaskManagerState();
         const parent = new TaskState(manager);
         parent.task_id = 'cleanup-parent';
         manager.tasks.push(parent);
@@ -81,8 +82,19 @@ describe('task artifacts cleanup on delete', () => {
         expectArtifactsGone('cleanup-child');
     });
 
+    test('batch removal visits overlapping subtrees once and commits one index', () => {
+        const parent = new TaskState(manager);
+        const child = new TaskState(manager, parent.task_id);
+        const other = new TaskState(manager);
+        const keep = new TaskState(manager);
+        manager.tasks.push(parent, child, other, keep);
+        const commit = jest.spyOn(manager as any, '_commitTaskIndex');
+        expect(manager.removeTaskTrees([parent, child, other])).toEqual([child.task_id, parent.task_id, other.task_id]);
+        expect(commit).toHaveBeenCalledTimes(1);
+        expect(manager.tasks).toEqual([keep]);
+    });
+
     test('a throwing extension dispose does not abort file cleanup', () => {
-        const manager = new TaskManagerState();
         const task = new TaskState(manager);
         task.task_id = 'cleanup-dispose-throw';
         manager.tasks.push(task);
@@ -102,7 +114,6 @@ describe('task artifacts cleanup on delete', () => {
     test('clearAllTasks removes stray task files together with their artifacts', () => {
         // 散落 json（不在索引中的旧文件，例如崩溃残留 / 其他进程写入）：删除时必须
         // 连同 artifacts/<id>/ 一起清掉，否则留下不可恢复也不可引用的孤儿产物目录
-        const manager = new TaskManagerState();
         const task = new TaskState(manager);
         task.task_id = 'cleanup-keep';
         manager.tasks.push(task);
@@ -117,7 +128,6 @@ describe('task artifacts cleanup on delete', () => {
     });
 
     test('forkTask copies tool-result artifacts into the fork namespace and rewrites paths', () => {
-        const manager = new TaskManagerState();
         const source = new TaskState(manager);
         source.task_id = 'fork-source';
         source.task_name = 'fork source';
@@ -173,7 +183,6 @@ describe('task artifacts cleanup on delete', () => {
     test('forkTask rewires structured artifact references (preview/microcompact hint/state record)', () => {
         // 新格式：存储层只有结构化预览与相对路径；fork 改写结构化路径字段即可，
         // 模型可见文本在读取时按当前任务命名空间重新渲染
-        const manager = new TaskManagerState();
         const source = new TaskState(manager);
         source.task_id = 'hint-source';
         source.task_name = 'hint source';

@@ -1,3 +1,4 @@
+import { conversationOptions } from '../../../main/applications/todomgr/renderer/conversation.js';
 import { beforeAll, describe, expect, jest, test } from '@jest/globals';
 import { parseHTML } from 'linkedom';
 
@@ -112,5 +113,29 @@ describe('task-view prompt dock alignment', () => {
         taskView.render();
 
         expectPanelsAlignedWithInputDock(taskView);
+        expect(horizontalPaddingClass(taskView.querySelector('agent-input').parentElement)).toBe('px-3');
+    });
+
+    test('自动化对话与普通对话共用消息、确认面板和输入框的水平间距', () => {
+        const ordinary = new TaskViewClass();
+        ordinary.task_id = 'ordinary';
+        ordinary.render();
+        const reader = new TaskViewClass();
+        reader.setAttribute('embedded', '');
+        reader.task_id = 'automation';
+        Object.assign(reader, conversationOptions({ id: 'run-1', automationId: 'daily' }));
+        reader.render();
+
+        expectPanelsAlignedWithInputDock(reader);
+        expect(horizontalPaddingClass(reader.querySelector('#taskview-chat-history'))).toBe(
+            horizontalPaddingClass(ordinary.querySelector('#taskview-chat-history'))
+        );
+        const input = reader.querySelector('agent-input');
+        expect(horizontalPaddingClass(input.parentElement)).toBe(
+            horizontalPaddingClass(ordinary.querySelector('agent-input').parentElement)
+        );
+        expect(input.hasAttribute('resume-draft')).toBe(true);
+        expect(input.hasAttribute('hide-goal')).toBe(true);
+        expect(input.hasAttribute('hide-disclaimer')).toBe(true);
     });
 });

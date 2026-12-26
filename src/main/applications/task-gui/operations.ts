@@ -16,6 +16,7 @@ import type { InteractiveToolset } from '../../aikernel/tool.js';
 import { HarnessContext } from '../../aikernel/security/harness.js';
 import { AgentRegistry } from '../../aikernel/agents/registry.js';
 import { UnsupportedAttachmentFileTypeError } from '../../aikernel/attachment-support.js';
+import type { TodoMgrApplication } from '../todomgr/app.js';
 import { ApplicationRegistry } from '../registry.js';
 import { getExecutionNode } from '../devicemgr/execution.js';
 import { applyTaskExecutionNode, normalizeExecutionNodeId } from '../devicemgr/task-execution.js';
@@ -48,6 +49,7 @@ export interface GuiTaskMessage {
     selectedExecutionNodeId?: string | null;
     returnedInputId?: string;
     submissionId?: string;
+    automationRunId?: string;
 }
 
 export type GuiTaskError = { status: 'error'; message: string };
@@ -182,7 +184,8 @@ export async function submitGuiTaskMessage(
     details: GuiTaskMessage
 ): Promise<GuiTaskSubmissionResult> {
     const task = manager.getTask(taskId);
-    if (!task) return unavailableTaskSubmission();
+    if (!task || (task.origin?.type === 'automation' && task.task_status === 'waiting'))
+        return unavailableTaskSubmission();
     const submissionId = normalizeRequestId(details.submissionId);
     const submit = async (): Promise<GuiTaskSubmissionResult> => {
         await manager.refreshLazyTaskSystemPrompt(task);
@@ -226,9 +229,17 @@ export async function submitGuiTaskMessage(
         };
         if (details.returnedInputId !== undefined) submitOptions.returnedInputId = details.returnedInputId;
         let committed = false;
-        if (submissionId) {
+        const automation = task.origin?.type === 'automation';
+        const todo =
+            automation || task.internal
+                ? (ApplicationRegistry.getApplication('todomgr') as TodoMgrApplication | undefined)
+                : undefined;
+        const commitFollowUp = todo?.prepareFollowUp(task, details.automationRunId);
+        // 插队和重发可能没有提交 ID，消息已追加后仍须向队列确认接收。
+        if (submissionId || automation || commitFollowUp) {
             submitOptions.onUserMessageCommitted = () => {
                 committed = true;
+                void commitFollowUp?.().catch(logger.error);
             };
         }
         let result: Awaited<ReturnType<TaskState['submitUserMessage']>>;

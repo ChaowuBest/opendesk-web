@@ -40,6 +40,7 @@ import {
 } from '../../main/applications/skillmgr/locale/renderer.js';
 import { renderReasoningMarkdown, renderSafeMarkdown } from '../utils/markdown.ts';
 import { DeferredTaskUpdateQueue } from '../utils/deferred-task-updates.ts';
+import { TaskMessageQueue } from '../utils/task-message-queue.js';
 import { taskInitialSubmissions } from '../utils/task-initial-submissions.js';
 import { submitTaskInput } from '../utils/submit-task-input.js';
 import { shouldReleaseTaskView, TASK_VIEW_BACKGROUND_RELEASE_MS } from '../utils/task-view-release.ts';
@@ -140,7 +141,6 @@ import {
 } from './workspaceFocusLayout.js';
 import { PANEL_FULLSCREEN_CHANGE_EVENT } from './panelFullscreen.js';
 import { listenForAgentInputRequests } from '../input/agentInputRequest.js';
-import { isSidebarCollapsed } from '../sidebarLayout.js';
 import {
     buildAssistantOutputItems,
     getDefaultExpanded,
@@ -456,19 +456,10 @@ class TaskView extends HTMLElement {
             getDefaultPanelWidth: () => `${this._rightSidebarWidth || DEFAULT_RIGHT_SIDEBAR_WIDTH}px`,
             getMaxPanelWidth: () => this._getMaxRightSidebarWidth(),
             shouldSuppressAnimation: () => this._shouldSuppressIncrementalRender(),
-            collapseNavigation: () => {
+            setNavigationCollapsed: (mode, collapsed) => {
                 document.dispatchEvent(
                     new CustomEvent('sidebar-collapse-request', {
-                        detail: { collapsed: true, persist: false },
-                        bubbles: true
-                    })
-                );
-            },
-            isNavigationCollapsed: () => isSidebarCollapsed(),
-            expandNavigation: () => {
-                document.dispatchEvent(
-                    new CustomEvent('sidebar-collapse-request', {
-                        detail: { collapsed: false, persist: false },
+                        detail: { collapsed, persist: false, source: `${this.widget_id}:${mode}` },
                         bubbles: true
                     })
                 );
@@ -909,7 +900,11 @@ class TaskView extends HTMLElement {
         return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
     }
 
-    static buildMsgMetaRow(role, timestamp, messageId) {
+    _assistantMetaRow(timestamp, messageId) {
+        return TaskView.buildMsgMetaRow('assistant', timestamp, messageId, this.allowFork !== false);
+    }
+
+    static buildMsgMetaRow(role, timestamp, messageId, allowFork = true) {
         if (!timestamp) return '';
         const timeHtml = `<span class="od-msg-timestamp">${TaskView.formatRelativeTime(timestamp)}</span>`;
         // 没有真实消息 id 的占位回显（如待消费的 goal 补充消息）不提供消息操作：
@@ -928,7 +923,7 @@ class TaskView extends HTMLElement {
             const regenBtn = `<button class="od-msg-action-btn" type="button" data-action="regenerate" data-message-id="${escapedId}">${REGENERATE_ICON_SVG}<span class="od-msg-action-label">${regenLabel}</span></button>`;
             const continueBtn = `<button class="od-msg-action-btn" type="button" data-action="continue" data-message-id="${escapedId}" title="${continueHint}">${CONTINUE_FROM_HERE_ICON_SVG}<span class="od-msg-action-label">${continueLabel}</span></button>`;
             const forkBtn = `<button class="od-msg-action-btn" type="button" data-action="fork" data-message-id="${escapedId}">${FORK_ICON_SVG}<span class="od-msg-action-label">${forkLabel}</span></button>`;
-            menuHtml = `${copyBtn}${regenBtn}${continueBtn}${forkBtn}`;
+            menuHtml = `${copyBtn}${regenBtn}${continueBtn}${allowFork ? forkBtn : ''}`;
         } else {
             const editLabel = taskViewT('renderer.taskview.action.edit');
             const resendLabel = taskViewT('renderer.taskview.action.resend');
@@ -2236,8 +2231,11 @@ class TaskView extends HTMLElement {
      * 供运行中增量渲染找出公共前缀（见 _tryPatchAssistantOutputTail）。
      */
     _buildAssistantOutputRender(parts, options = {}) {
-        const normalizedParts = Array.isArray(parts) ? parts : [];
+        let normalizedParts = Array.isArray(parts) ? parts : [];
         const messageId = String(options.messageId || 'assistant');
+        if (!options.isRunning && this.formatAssistantParts) {
+            normalizedParts = this.formatAssistantParts(normalizedParts, this._historyMessages, messageId);
+        }
         // 只有挂载到任务视图的实时消息需要 item 锚点；历史/导出渲染保持原样输出
         const stampItemKeys = options.stampItemKeys === true;
         const showRunningDetails =
@@ -2967,11 +2965,7 @@ class TaskView extends HTMLElement {
         const metaRowHtml =
             options.isRunning === true
                 ? ''
-                : TaskView.buildMsgMetaRow(
-                      'assistant',
-                      getAssistantTurnEndTimestamp(assistant_message),
-                      assistant_message.message_id
-                  );
+                : this._assistantMetaRow(getAssistantTurnEndTimestamp(assistant_message), assistant_message.message_id);
         if (isLast && usageHtml) {
             // reload / 任务切回的历史重建：把实例级缓存的最近测速回填到胶囊上，
             // 速度信息在实例存续期内跨任务切换可见（不持久化，实例关闭即消失）。
@@ -3570,6 +3564,7 @@ class TaskView extends HTMLElement {
         }
         const message = this._historyMessages[index];
         if (!message || message.role !== 'user') return;
+        if (progress.metadata) message.metadata = progress.metadata;
         if (!Array.isArray(message.content)) {
             message.content = [];
         }
@@ -3601,6 +3596,7 @@ class TaskView extends HTMLElement {
         }
         const message = this._historyMessages[index];
         if (!message || message.role !== 'user') return;
+        if (progress.metadata) message.metadata = progress.metadata;
         message.content = getRenderableUserParts(progress, progress.parts);
         if (progress.rawText) {
             message.rawText = progress.rawText;
@@ -3967,7 +3963,7 @@ class TaskView extends HTMLElement {
                     (typeof execution?.startAt === 'number' && execution.startAt) ||
                     this._lastAssistantCompletedAt ||
                     Date.now();
-                const metaRowHtml = TaskView.buildMsgMetaRow('assistant', ts, progress.message_id);
+                const metaRowHtml = this._assistantMetaRow(ts, progress.message_id);
                 if (metaRowHtml) {
                     const usageEl2 = message_container.querySelector('.message-usage');
                     if (usageEl2) {
@@ -4408,7 +4404,7 @@ class TaskView extends HTMLElement {
             if (existingTimestampEl) {
                 existingTimestampEl.textContent = TaskView.formatRelativeTime(milestoneAt);
             } else {
-                const metaRowHtml = TaskView.buildMsgMetaRow('assistant', milestoneAt, progress.message_id);
+                const metaRowHtml = this._assistantMetaRow(milestoneAt, progress.message_id);
                 if (metaRowHtml) {
                     const usageEl2 = message_container.querySelector('.message-usage');
                     if (usageEl2) {
@@ -4898,6 +4894,7 @@ class TaskView extends HTMLElement {
         this.forceScrollToEnd();
 
         try {
+            if (this.submissionContext) details = { ...details, ...this.submissionContext };
             await submitTaskInput(this.task_id, details);
             return true;
         } catch (error) {
@@ -4970,10 +4967,14 @@ class TaskView extends HTMLElement {
 
     async subscribeToTaskUpdates(connectionEpoch) {
         const taskId = this.task_id;
+        if (this.queueStore && !this._queueHandoff) {
+            await TaskMessageQueue.attach(this, connectionEpoch);
+            if (!this.isConnected || connectionEpoch !== this._connectionEpoch || this.subscription_id) return;
+        }
         try {
             const subscriptionId = await window.taskManagerAPI.subscribeTaskUpdate(
                 taskId,
-                this._taskUpdateHandler,
+                this._queueHandoff?.onProgress ?? this._taskUpdateHandler,
                 true
             );
             if (!this.isConnected || connectionEpoch !== this._connectionEpoch) {
@@ -5145,6 +5146,7 @@ class TaskView extends HTMLElement {
             this._snapshotTaskUpdateSequence = task_state.task_update_sequence;
             loadedSnapshot = true;
         } catch (error) {
+            if (this.hostHandlesLoadError) return;
             if (error.code === 'TASK_CORRUPTED') {
                 await showConfirmModal({
                     icon: 'fa-circle-exclamation',
@@ -5177,7 +5179,7 @@ class TaskView extends HTMLElement {
             // 被移除时 disconnectedCallback 会递增版本号，同样要派发，否则
             // 占位会一直挂到 openTask 侧的超时兜底才消失。
             if (version === this._reloadVersion || !this.isConnected) {
-                this.dispatchEvent(new CustomEvent('task-view-content-ready'));
+                this.dispatchEvent(new CustomEvent('task-view-content-ready', { detail: { loaded: loadedSnapshot } }));
             }
         }
     }
@@ -5672,6 +5674,7 @@ class TaskView extends HTMLElement {
                 inputWidget.setDisabled(true);
                 inputWidget.setStopMode(true, async () => {
                     const wasPaused = this._queueAutoSendPaused;
+                    const finish = this._queueHandoff?.begin();
                     this._manualStopPending = true;
                     this._queueAutoSendPaused = true;
                     try {
@@ -5700,6 +5703,7 @@ class TaskView extends HTMLElement {
                         console.error('Failed to stop task:', error);
                     } finally {
                         this._manualStopPending = false;
+                        finish?.();
                     }
                 });
             } else {
@@ -5843,7 +5847,7 @@ class TaskView extends HTMLElement {
             const msgContainer = lastAssistantWrapper.querySelector('[id^="message-container-"]');
             if (msgContainer && !msgContainer.querySelector('.od-msg-meta-row')) {
                 const msgId = msgContainer.id.replace('message-container-', '');
-                const metaRowHtml = TaskView.buildMsgMetaRow('assistant', timestamp, msgId);
+                const metaRowHtml = this._assistantMetaRow(timestamp, msgId);
                 if (metaRowHtml) {
                     const usageEl = msgContainer.querySelector('.message-usage');
                     if (usageEl) {
@@ -5861,6 +5865,10 @@ class TaskView extends HTMLElement {
      * @param {string} id 消息 ID
      */
     async sendQueueMessageImmediately(id) {
+        return this._sendQueueMessageImmediately(id).finally(this._queueHandoff?.begin());
+    }
+
+    async _sendQueueMessageImmediately(id) {
         if (this._immediateQueueSending || this._queueEditInFlight) return;
         const pendingInput = this.pendingUserInputs.find((entry) => entry.id === id);
         if (pendingInput) {
@@ -5929,11 +5937,12 @@ class TaskView extends HTMLElement {
         }
 
         try {
-            const submissionId = this._queuedSubmissionIds.get(item);
+            const submissionId = this.queueStore ? item.id : this._queuedSubmissionIds.get(item);
             await window.taskManagerAPI.submitMessage(this.task_id, {
                 message: item.message,
                 attachedFilePaths: item.attachedFilePaths,
                 attachedImages: item.attachedImages,
+                ...(item.submissionContext ?? this.submissionContext),
                 ...(submissionId ? { submissionId } : {}),
                 ...(item.returnedInputId ? { returnedInputId: item.returnedInputId } : {})
             });
@@ -5943,6 +5952,7 @@ class TaskView extends HTMLElement {
             // The backend may have accepted before a transport failure; retrying a returned ID is idempotent.
             if (!this.messageQueue.some((entry) => entry.id === id)) this.messageQueue.unshift(item);
             this._queueAutoSendPaused = true;
+            if (this.queueStore) item.sendFailed = true;
             this._updateMessageQueuePanel();
             console.error('Failed to submit queue message immediately:', error);
             // 即使失败了也要重置标志位，防止永久阻塞自动发送
@@ -5979,6 +5989,7 @@ class TaskView extends HTMLElement {
         // 撤回后要把消息放回原位，故记下前驱 id 作锚点：await 期间队列可能增删，下标会失效。
         const index = this.messageQueue.findIndex((entry) => entry.id === item.id);
         const previousId = index > 0 ? this.messageQueue[index - 1].id : null;
+        const finish = this._queueHandoff?.begin();
         this._queueEditInFlight = true;
         try {
             // Only move a persisted candidate to the composer after removing backend ownership.
@@ -6032,6 +6043,7 @@ class TaskView extends HTMLElement {
             inputWidget.focus();
         } finally {
             this._queueEditInFlight = false;
+            finish?.();
             // 编辑期间回合可能正好结束：状态迁移路径会因 _queueEditInFlight 跳过自动发送，
             // 这里补一次，否则队列里的消息要等下一次状态迁移才会发出。
             if (this.task_status !== 'running') void this._autoSendQueueMessages();
@@ -6043,6 +6055,7 @@ class TaskView extends HTMLElement {
      * 由订阅回调或 reload() 兜底在任务已经非 running 时调用。
      */
     async _autoSendQueueMessages() {
+        if (this.queueStore && (!this.isConnected || this._reloading)) return;
         if (this.messageQueue.length === 0 || this._queueAutoSendPaused || this._manualStopPending) return;
         if (this._replayingTaskUpdates || taskInitialSubmissions.has(this.task_id)) return;
         if (this.messageQueue[0].returnedInputId) return;
@@ -6050,6 +6063,7 @@ class TaskView extends HTMLElement {
         // 等待正在提交或编辑的消息交接完毕。
         if (this._immediateQueueSending || this._queueEditInFlight) return;
 
+        const finish = this._queueHandoff?.begin();
         const item = this.messageQueue.shift();
         this._immediateQueueSending = true;
         this._updateMessageQueuePanel();
@@ -6073,18 +6087,21 @@ class TaskView extends HTMLElement {
         this.forceScrollToEnd();
 
         try {
-            const submissionId = this._queuedSubmissionIds.get(item) ?? crypto.randomUUID();
+            const previous = this._queuedSubmissionIds.get(item);
+            const submissionId = previous ?? (this.queueStore ? item.id : crypto.randomUUID());
             this._queuedSubmissionIds.set(item, submissionId);
             await submitTaskInput(this.task_id, {
                 message: item.message,
                 attachedFilePaths: item.attachedFilePaths,
                 attachedImages: item.attachedImages,
+                ...(item.submissionContext ?? this.submissionContext),
                 submissionId
             });
         } catch (error) {
             console.error('Failed to auto-submit queued message:', error);
             this.messageQueue.unshift(item);
             this._queueAutoSendPaused = true;
+            if (this.queueStore) item.sendFailed = true;
             this.task_status = 'stopped';
             this.emitTaskStatusChanged(this.task_status);
             this._syncArtifactsTaskStatus();
@@ -6094,6 +6111,7 @@ class TaskView extends HTMLElement {
             return;
         } finally {
             this._immediateQueueSending = false;
+            finish?.();
             this._updateMessageQueuePanel();
         }
         void this._autoSendQueueMessages();
@@ -6186,6 +6204,7 @@ class TaskView extends HTMLElement {
     _applyInputQueueState(state) {
         if (typeof state.stop_requested_by_user === 'boolean') {
             this._queueAutoSendPaused =
+                (this.queueStore && this.messageQueue.some((item) => item.sendFailed)) ||
                 this._manualStopPending ||
                 state.stop_requested_by_user ||
                 (state.task_status !== 'running' && (state.returned_user_inputs?.length || 0) > 0);
@@ -6217,6 +6236,7 @@ class TaskView extends HTMLElement {
         const inputId = crypto.randomUUID();
         const expectedTurnId = this._steeringTurnId;
         const retainInput = () => this.addToMessageQueue(detail);
+        const finish = this._queueHandoff?.begin();
         try {
             const goalResult = await this._handleRunningGoalInput(detail, { alertUnsupported: true });
             if (goalResult === 'submitted') return { status: 'ok' };
@@ -6257,6 +6277,8 @@ class TaskView extends HTMLElement {
                 error?.message || String(error)
             );
             return { status: 'error', code: 'delivery_error' };
+        } finally {
+            finish?.();
         }
     }
 
@@ -7385,6 +7407,7 @@ class TaskView extends HTMLElement {
 
     _getFileTargetSidebar(filePath) {
         const sidebar = this._getRightSidebarEl();
+        if (!sidebar && this.fileTarget) return this.fileTarget;
         if (!sidebar?.shouldOpenInOfficeSplit?.(filePath)) this._forceExpandRightSidebar();
         return sidebar;
     }
@@ -8299,7 +8322,7 @@ class TaskView extends HTMLElement {
             this._handleRegenerateMessage(messageId);
         } else if (action === 'continue') {
             this._handleContinueFromMessage(messageId);
-        } else if (action === 'fork') {
+        } else if (action === 'fork' && this.allowFork !== false) {
             this._handleForkMessage(messageId);
         } else if (action === 'edit') {
             this._handleEditUserMessage(messageId);
@@ -8408,9 +8431,11 @@ class TaskView extends HTMLElement {
         }
         // 流式期间的消息可能尚未并入历史，退回 _assistantPartsByMessage 缓存（同样的 part 结构）
         const msgIdx = this._getHistoryMessageIndexById(messageId);
-        const contentParts =
+        let contentParts =
             msgIdx >= 0 ? this._historyMessages[msgIdx]?.content : this._assistantPartsByMessage.get(messageId);
         if (Array.isArray(contentParts)) {
+            if (this.formatAssistantParts)
+                contentParts = this.formatAssistantParts(contentParts, this._historyMessages, messageId);
             const textParts = contentParts.filter((p) => p && p.type === 'text' && p.text);
             const lastTextPart = textParts[textParts.length - 1];
             if (lastTextPart) {
@@ -8814,6 +8839,7 @@ class TaskView extends HTMLElement {
             }
             const content = message.content || [];
             await window.taskManagerAPI.submitMessage(this.task_id, {
+                ...this.submissionContext,
                 message:
                     message.rawText ||
                     content
@@ -9266,6 +9292,8 @@ class TaskView extends HTMLElement {
         this._connectionEpoch += 1;
         this._reloadVersion += 1;
         this._reloading = false;
+        this._queueHandoff?.detach(this);
+        this._queueHandoff = null;
         this._snapshotTaskUpdateSequence = undefined;
         this._deferredTaskUpdates.clear();
         this._taskUpdateHandler = null;
@@ -9379,6 +9407,10 @@ class TaskView extends HTMLElement {
     }
 
     _renderEmbedded() {
+        const padding = this.fullWidthDock ? 'px-[30px]' : 'px-3';
+        const attrs = Object.entries(this.inputAttributes ?? {})
+            .map(([key, value]) => ` ${key}="${escapeHtml(value)}"`)
+            .join('');
         this.innerHTML = `
         <div class="bg-gray-30 h-full flex flex-col" data-agent-input-height-reference data-chat-find-scope tabindex="-1">
             <div class="relative flex-1 overflow-hidden min-h-0">
@@ -9414,13 +9446,13 @@ class TaskView extends HTMLElement {
                 </div>
             </div>
 
-            <permission-prompt id="task-${this.task_id}-permission" data-task-id="${this.task_id}" class="block px-3"></permission-prompt>
-            <ask-user-prompt id="task-${this.task_id}-ask-user" data-task-id="${this.task_id}" class="block px-3"></ask-user-prompt>
-            <exit-plan-mode-prompt id="task-${this.task_id}-exit-plan" data-task-id="${this.task_id}" class="block px-3"></exit-plan-mode-prompt>
+            <permission-prompt id="task-${this.task_id}-permission" data-task-id="${this.task_id}" class="block ${padding}"></permission-prompt>
+            <ask-user-prompt id="task-${this.task_id}-ask-user" data-task-id="${this.task_id}" class="block ${padding}"></ask-user-prompt>
+            <exit-plan-mode-prompt id="task-${this.task_id}-exit-plan" data-task-id="${this.task_id}" class="block ${padding}"></exit-plan-mode-prompt>
 
-            <div class="px-3 pb-3 pt-1 shrink-0">
+            <div class="${padding} pb-3 pt-1 shrink-0">
                 <message-queue-panel id="message-queue-panel"></message-queue-panel>
-                <agent-input id="task-${this.task_id}-input" hide-search />
+                <agent-input id="task-${this.task_id}-input" hide-search${attrs} />
             </div>
         </div>
         `;

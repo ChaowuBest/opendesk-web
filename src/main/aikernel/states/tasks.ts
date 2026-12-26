@@ -79,7 +79,7 @@ import fs from 'fs';
 import { SkillRegistry, makeSkillDirectoryReadable } from '../skill.js';
 import { FileReadStateCache } from './read-state.js';
 import { GlobalHooks, type Hooks } from '../hooks.js';
-import type { Participant } from '../types/index.js';
+import type { TaskOrigin } from '../types/participant.js';
 import { HarnessContext, type ExecutionHost } from '../security/harness.js';
 import { escapeGlobLiteralPath, type PermissionPromptProvider } from '../security/permission.js';
 import { TaskProfiler } from '../profiler.js';
@@ -668,8 +668,8 @@ export class TaskState {
     updated_at?: Date;
     total_elapsed_ms: number = 0;
     bookmark_path?: string;
-    /** Task origin - set for channel-initiated tasks to identify the source channel */
-    origin?: Participant;
+    /** Task origin - set for channel-initiated and automated tasks. */
+    origin?: TaskOrigin;
     /** Server/API session workspace. Persisted because harnessContext is runtime-only. */
     workspace?: string;
     /** OpenCode experimental workspace id when a compatible TUI attaches one. */

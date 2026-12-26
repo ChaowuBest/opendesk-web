@@ -54,6 +54,7 @@ import { installQuickCaptureInbox } from './quickcaptureInbox.ts';
 import { installTaskComposeListener } from './taskCompose.ts';
 import { NativeBridgeProxy } from '../../platforms/bridges/renderer.js';
 import { handleTaskViewLinkClick } from '../utils/task-view-links.js';
+import { openAutomationConfig } from '../../main/applications/todomgr/renderer/conversation.js';
 
 startTaskDraftReconciliation();
 
@@ -189,6 +190,7 @@ window.officeHostAPI?.onOpenOfficeTaskFile?.((request) => {
  * 展开侧边栏 → 切换到浏览器 tab → 导航到目标 URL。
  */
 document.addEventListener('click', handleTaskViewLinkClick, true);
+document.addEventListener('click', openAutomationConfig);
 document.addEventListener('auxclick', handleTaskViewLinkClick, true);
 
 // Alt+Space 快速截图发送后，主窗口获得焦点时把截图投递到新任务输入框。

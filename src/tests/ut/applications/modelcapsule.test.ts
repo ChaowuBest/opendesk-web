@@ -16,6 +16,7 @@ import {
     type CapsuleFetch
 } from '../../../main/applications/modelcapsule/capsule-server.js';
 import { ModelCapsuleApplication } from '../../../main/applications/modelcapsule/app.js';
+import { t } from '../../../main/applications/modelcapsule/locale/index.js';
 import {
     capsuleDefaultModelField,
     installedModelsToPluginAuthModels,
@@ -569,6 +570,38 @@ describe('modelcapsule 应用', () => {
         return fake;
     };
 
+    /** 修改实验性应用开关（debug.experimental_features.applications.modelcapsule） */
+    const setExperimentalEnabled = (enabled: boolean) => {
+        const data = Setting.getInstance().getData();
+        Setting.getInstance().setData({
+            ...data,
+            debug: {
+                ...data.debug,
+                experimental_features: {
+                    ...data.debug?.experimental_features,
+                    applications: {
+                        ...data.debug?.experimental_features?.applications,
+                        modelcapsule: enabled
+                    }
+                }
+            }
+        });
+    };
+
+    /**
+     * 轮询等待异步启停链到达可观测状态（如供应商已注销）。
+     * 不按微任务/宏任务步数等待：启停链内部再加 await 也不影响用例稳定性。
+     */
+    const waitFor = async (predicate: () => boolean): Promise<void> => {
+        const deadline = Date.now() + 2000;
+        while (!predicate()) {
+            if (Date.now() > deadline) {
+                throw new Error('waitFor: 条件在超时前未成立');
+            }
+            await new Promise((resolve) => setImmediate(resolve));
+        }
+    };
+
     beforeEach(() => {
         tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opendesk-modelcapsule-app-'));
         originalPlatform = process.platform;
@@ -576,7 +609,10 @@ describe('modelcapsule 应用', () => {
         setCustomOpendeskDirectory(tempDir);
         Setting.clearCache();
         unregisterModelCapsuleProvider();
-        Setting.getInstance().setData({});
+        // 本地模型管理默认作为实验性应用关闭；除专门的门禁用例外，其余用例在开启状态下验证功能
+        Setting.getInstance().setData({
+            debug: { experimental_features: { applications: { modelcapsule: true } } }
+        });
     });
 
     afterEach(async () => {
@@ -609,6 +645,8 @@ describe('modelcapsule 应用', () => {
         app = new ModelCapsuleApplication();
         expect(app.bundleName).toBe('modelcapsule');
         expect(app.getName()).toBeTruthy();
+        // 本地模型管理是实验性应用：系统设置中手动开启，默认关闭
+        expect(app.isExperimental()).toBe(true);
         expect(app.getApiInfo()).toEqual({
             baseUrl: `http://127.0.0.1:${CAPSULE_SERVE_PORT}/v1`,
             apiKey: CAPSULE_API_KEY
@@ -621,6 +659,188 @@ describe('modelcapsule 应用', () => {
         ]);
         await expect(app.installModel('')).rejects.toThrow();
         await expect(app.uninstallModel(123)).rejects.toThrow();
+    });
+
+    test('实验性功能默认关闭：不注册供应商、不预热服务，并清理历史残留设置', async () => {
+        // 开启状态下先留下本地模型与默认模型选择，模拟升级前已经在用本地模型的用户
+        app = new ModelCapsuleApplication();
+        setFakeCapsule({
+            installed: [{ id: 'qwen3.5-0.8b', type: 'chat', state: 'idle' }],
+            catalog: []
+        });
+        await app.setDefaultModel('qwen3.5-0.8b');
+        expect(Setting.getInstance().getData().default_model).toBe('modelcapsule/qwen3.5-0.8b');
+        await app.beforeExit();
+        app = undefined;
+        unregisterModelCapsuleProvider();
+
+        // 默认（实验性开关未开启）重启：应用元信息仍标记为实验性，但后台副作用全部停止
+        setExperimentalEnabled(false);
+        app = new ModelCapsuleApplication();
+        expect(app.isExperimental()).toBe(true);
+        expect(modelAuthRegistry.get(MODELCAPSULE_PROVIDER_ID)).toBeUndefined();
+        const data = Setting.getInstance().getData();
+        expect(data.providers.some((provider) => provider.name === MODELCAPSULE_PROVIDER_ID)).toBe(false);
+        expect(data.models.some((model) => model.provider_name === MODELCAPSULE_PROVIDER_ID)).toBe(false);
+        expect(data.default_model).toBe('');
+
+        const fake = setFakeCapsule({ installed: [], catalog: [] });
+        await app.ensureLoaded();
+        expect(fake.ensureReady).not.toHaveBeenCalled();
+        // 必须命中实验性门禁本身的报错，不能依赖"服务未启动/总开关关闭"等其他报错
+        const experimentalError = t('error.experimentalDisabled');
+        await expect(app.listModels()).rejects.toThrow(experimentalError);
+        await expect(app.installModel('qwen3.5-0.8b')).rejects.toThrow(experimentalError);
+        await expect(app.startService()).rejects.toThrow(experimentalError);
+    });
+
+    test('运行时切换实验性开关立即生效：开启恢复注册与预热，关闭停服清设置', async () => {
+        const originalApplications = ApplicationRegistry.applications;
+        try {
+            setExperimentalEnabled(false);
+            app = new ModelCapsuleApplication();
+            // 运行时切换只作用于注册中的实例
+            const registry = new Map(originalApplications);
+            registry.set('modelcapsule', app);
+            ApplicationRegistry.applications = registry;
+            const fake = setFakeCapsule({ installed: [], catalog: [] });
+            expect(modelAuthRegistry.get(MODELCAPSULE_PROVIDER_ID)).toBeUndefined();
+
+            // 系统设置中手动开启：注册模型供应商并预热 capsule serve
+            setExperimentalEnabled(true);
+            expect(modelAuthRegistry.get(MODELCAPSULE_PROVIDER_ID)).toBeDefined();
+            expect(fake.ensureReady).toHaveBeenCalledTimes(1);
+
+            // 与实验性开关无关的设置变更不重复启停
+            const current = Setting.getInstance().getData();
+            Setting.getInstance().setData({ ...current, default_workspace: '/tmp/unrelated-workspace' });
+            expect(fake.ensureReady).toHaveBeenCalledTimes(1);
+            expect(fake.stop).not.toHaveBeenCalled();
+
+            // 关闭实验性功能：停服、注销供应商并清掉设置里的本地模型
+            setExperimentalEnabled(false);
+            await waitFor(() => modelAuthRegistry.get(MODELCAPSULE_PROVIDER_ID) === undefined);
+            expect(fake.stop).toHaveBeenCalledTimes(1);
+            expect(modelAuthRegistry.get(MODELCAPSULE_PROVIDER_ID)).toBeUndefined();
+            const data = Setting.getInstance().getData();
+            expect(data.providers.some((provider) => provider.name === MODELCAPSULE_PROVIDER_ID)).toBe(false);
+        } finally {
+            ApplicationRegistry.applications = originalApplications;
+        }
+    });
+
+    test('总开关打开但实验性功能关闭时不启动服务，重新开启实验性功能后才拉起', async () => {
+        setExperimentalEnabled(false);
+        app = new ModelCapsuleApplication();
+        const fake = setFakeCapsule({ installed: [], catalog: [] });
+        const result = await app.setServiceEnabled(true);
+        expect(result.enabled).toBe(true);
+        expect(fake.ensureReady).not.toHaveBeenCalled();
+        // 总开关状态照常持久化，实验性功能重新开启时按启动流程拉起
+        expect(app.getServiceEnabled()).toBe(true);
+
+        const originalApplications = ApplicationRegistry.applications;
+        try {
+            const registry = new Map(originalApplications);
+            registry.set('modelcapsule', app);
+            ApplicationRegistry.applications = registry;
+            setExperimentalEnabled(true);
+            expect(fake.ensureReady).toHaveBeenCalledTimes(1);
+        } finally {
+            ApplicationRegistry.applications = originalApplications;
+        }
+    });
+
+    test('关闭流程进行中重新打开实验性功能时，迟到的清理不拆除恢复后的注册', async () => {
+        const originalApplications = ApplicationRegistry.applications;
+        try {
+            setExperimentalEnabled(false);
+            app = new ModelCapsuleApplication();
+            const registry = new Map(originalApplications);
+            registry.set('modelcapsule', app);
+            ApplicationRegistry.applications = registry;
+            const fake = setFakeCapsule({ installed: [], catalog: [] });
+
+            setExperimentalEnabled(true);
+            expect(modelAuthRegistry.get(MODELCAPSULE_PROVIDER_ID)).toBeDefined();
+
+            // 抓住订阅回调触发的启停链 Promise：本用例期望结果是"清理被跳过"，
+            // 没有可轮询的终止条件，改为 await 整条链收尾，不按微任务步数等待
+            const switchChanges: Array<Promise<void>> = [];
+            const realSwitchChange = app.applyExperimentalSwitchChange.bind(app);
+            jest.spyOn(app, 'applyExperimentalSwitchChange').mockImplementation(() => {
+                const pending = realSwitchChange();
+                switchChanges.push(pending);
+                return pending;
+            });
+
+            // 把 capsule.stop 挂起，模拟关闭清理进行期间用户又打开了实验性功能
+            let releaseStop = () => {};
+            fake.stop.mockImplementation(async () => {
+                await new Promise<void>((resolve) => {
+                    releaseStop = resolve;
+                });
+            });
+            setExperimentalEnabled(false);
+            setExperimentalEnabled(true);
+            releaseStop();
+            await Promise.all(switchChanges);
+            // 清理被跳过：恢复后的注册保留，服务保持运行
+            expect(modelAuthRegistry.get(MODELCAPSULE_PROVIDER_ID)).toBeDefined();
+            expect(fake.stop).toHaveBeenCalledTimes(1);
+            fake.stop.mockImplementation(async () => undefined);
+        } finally {
+            ApplicationRegistry.applications = originalApplications;
+        }
+    });
+
+    test('getServiceStats 在实验性功能关闭时按未启用兜底，即使总开关开启且服务处于 ready', async () => {
+        app = new ModelCapsuleApplication();
+        const fake = setFakeCapsule({ installed: [], catalog: [] });
+        await app.startService();
+        fake.getState.mockReturnValue({ status: 'ready', port: 0, binaryPath: '' });
+        fake.getServiceStats.mockResolvedValue({ usage: { requests_total: 7 } });
+        const running = await app.getServiceStats();
+        expect(running.serviceEnabled).toBe(true);
+        expect(running.requestsTotal).toBe(7);
+
+        // 实验性功能关闭：持久化的总开关仍为 true、capsule 状态也仍是 ready，统计同样按未启用兜底
+        setExperimentalEnabled(false);
+        fake.getServiceStats.mockClear();
+        const stats = await app.getServiceStats();
+        expect(app.getServiceEnabled()).toBe(true);
+        expect(stats.serviceEnabled).toBe(false);
+        expect(stats.status).toBe('idle');
+        expect(stats.requestsTotal).toBe(0);
+        expect(fake.getServiceStats).not.toHaveBeenCalled();
+    });
+
+    test('关闭时 capsule serve 停止失败：清理照常执行而非静默跳过', async () => {
+        const originalApplications = ApplicationRegistry.applications;
+        try {
+            app = new ModelCapsuleApplication();
+            const registry = new Map(originalApplications);
+            registry.set('modelcapsule', app);
+            ApplicationRegistry.applications = registry;
+            const fake = setFakeCapsule({
+                installed: [{ id: 'qwen3.5-0.8b', type: 'chat', state: 'idle' }],
+                catalog: []
+            });
+            await app.setDefaultModel('qwen3.5-0.8b');
+            expect(Setting.getInstance().getData().default_model).toBe('modelcapsule/qwen3.5-0.8b');
+
+            // 停止服务抛错（如进程终止异常）：注销供应商与设置清理不受影响，
+            // 否则关闭开关后模型选择器会残留不可用的本地模型
+            fake.stop.mockRejectedValue(new Error('terminate failed'));
+            setExperimentalEnabled(false);
+            await waitFor(() => modelAuthRegistry.get(MODELCAPSULE_PROVIDER_ID) === undefined);
+            expect(fake.stop).toHaveBeenCalledTimes(1);
+            const data = Setting.getInstance().getData();
+            expect(data.providers.some((provider) => provider.name === MODELCAPSULE_PROVIDER_ID)).toBe(false);
+            expect(data.default_model).toBe('');
+        } finally {
+            ApplicationRegistry.applications = originalApplications;
+        }
     });
 
     test('listModels 同步模型供应商并把已安装模型写入模型设置', async () => {

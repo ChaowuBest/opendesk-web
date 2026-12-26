@@ -17,6 +17,7 @@ import { t } from '../../locale/index.js';
 import { getPlatform } from '../../platforms/base.js';
 import type { ChannelEvent, ChannelHandler, ServerChannel } from '../../utils/channel.js';
 import { getAttachmentFileSupport } from '../aikernel/attachment-support.js';
+import { MEMORY_REVIEW_TASK_NAME } from '../aikernel/memory/review.js';
 import { readTaskSessionMemoryForDisplay } from '../aikernel/compaction/session-memory-compact.js';
 import { buildTaskContextDiagnostics } from '../aikernel/context/task-diagnostics.js';
 import type { PermissionPromptProvider } from '../aikernel/security/permission.js';
@@ -229,6 +230,9 @@ export function registerTaskManagerHandlers(
         if (task === undefined) {
             return { status: 'error', message: `task ${taskId} not found` };
         }
+        // 旧记忆任务依赖固定标题识别，改名时与新标题一同保存来源。
+        if (task.internal && !task.origin && task.task_name === MEMORY_REVIEW_TASK_NAME)
+            task.origin = { type: 'automation' };
         task.rename(newName);
         return { status: 'ok' };
     });
@@ -249,7 +253,7 @@ export function registerTaskManagerHandlers(
         }
     });
     register('taskManager:clearAllTasks', async () => {
-        const removedTaskIds = await retryTaskIndexOperation(() => globalState.taskManagerState.clearAllTasks());
+        const removedTaskIds = await retryTaskIndexOperation(() => globalState.taskManagerState.clearOrdinaryTasks());
         sessionMemoryRenderCache.clear();
         publishTaskTodosCleared(removedTaskIds);
         return { status: 'ok' };
@@ -654,6 +658,7 @@ export function registerTaskManagerHandlers(
                         selected.has(task.task_id) &&
                         !task.parent_id &&
                         !task.internal &&
+                        task.origin?.type !== 'automation' &&
                         normalizeWorkspace(task.workspace) === target &&
                         !busy.has(task.task_id)
                 )

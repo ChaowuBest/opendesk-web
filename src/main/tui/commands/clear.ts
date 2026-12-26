@@ -40,7 +40,7 @@ export function registerClearCommand(tui: OpenDeskTUI): void {
             });
             confirm.show(async () => {
                 try {
-                    await retryTaskIndexOperation(() => tui.taskManagerState.clearAllTasks());
+                    await retryTaskIndexOperation(() => tui.taskManagerState.clearOrdinaryTasks());
                     tui.clearActiveTask();
                 } catch (error) {
                     logger.warn(`Failed to clear task history: ${error}`);

@@ -514,7 +514,8 @@ export function forkTask(task: TaskState, upToMessageId?: string): TaskState {
     forkedTask.task_name = task.task_name ? `${task.task_name}-fork` : null;
 
     // Partial fork (from a specific message) creates a clean snapshot: stopped status, fresh timestamps
-    if (upToMessageId) {
+    // 自动化的调度、运行实例与投递只属于原任务，副本随时可以作为普通对话继续。
+    if (upToMessageId || task.origin?.type === 'automation') {
         forkedTask.task_status = 'stopped';
         forkedTask.started_at = undefined;
         forkedTask.finished_at = new Date();

@@ -209,6 +209,7 @@ const SKILL_ICON_SVG =
  */
 let _homeDraft = { text: '', images: [], filePaths: [], restoringFilePaths: false };
 let _homeSubmission;
+const pendingDrafts = new Map();
 
 function matchesSubmittedDraft(draft, request) {
     return (
@@ -457,6 +458,11 @@ class AgentInput extends SpeechAgentInput {
     /** 输入停顿后防抖落盘草稿（taskId 未设置时为 no-op，如首页输入框） */
     _scheduleDraftSave() {
         if (!this._taskId) return;
+        // 编辑即产生新版本，即使删掉后又输入相同文字，也不能由旧回执清空。
+        if (this._unconfirmedSubmission && this.hasAttribute('resume-draft')) {
+            this._unconfirmedSubmission.edited = true;
+            this._unconfirmedSubmission = undefined;
+        }
         if (this._draftSaveTimer !== undefined) clearTimeout(this._draftSaveTimer);
         this._draftSaveTimer = setTimeout(() => {
             this._draftSaveTimer = undefined;
@@ -467,6 +473,8 @@ class AgentInput extends SpeechAgentInput {
     /** 立即落盘当前草稿；内容为空时清除持久化记录 */
     flushDraft() {
         if (!this._taskId) return;
+        // 提交前已完整落盘。重新挂载时，不用尚未校验完的附件覆盖原稿。
+        if (this._unconfirmedSubmission?.confirmation && this.hasAttribute('resume-draft')) return;
         if (this._draftSaveTimer !== undefined) {
             clearTimeout(this._draftSaveTimer);
             this._draftSaveTimer = undefined;
@@ -498,6 +506,7 @@ class AgentInput extends SpeechAgentInput {
         const previous = isHome ? _homeSubmission : this._unconfirmedSubmission;
         const sameRequest =
             previous &&
+            !previous.edited &&
             previous.taskId === taskId &&
             Object.entries(details).every(([key, value]) => {
                 const earlier = previous.details[key];
@@ -525,6 +534,7 @@ class AgentInput extends SpeechAgentInput {
                 request.images = this.attachedImages.map((image) => image.dataUrl);
                 request.filePaths = [...this.attachedFilePaths];
                 this.flushDraft();
+                if (taskId && this.hasAttribute('resume-draft')) pendingDrafts.set(taskId, request);
                 let confirmation;
                 const event = new CustomEvent('submit', {
                     detail: { ...details, submissionId: request.submissionId },
@@ -549,6 +559,7 @@ class AgentInput extends SpeechAgentInput {
                     ?.catch((failure) => console.warn('Failed to show input timeout:', failure));
             }
         } finally {
+            if (!joined && pendingDrafts.get(taskId) === request) pendingDrafts.delete(taskId);
             if (!joined) request.confirmation = undefined;
             this._submitting = false;
             this.updateSendButtonState();
@@ -558,6 +569,7 @@ class AgentInput extends SpeechAgentInput {
     _clearConfirmedDraft(request) {
         const { taskId } = request;
         if (
+            request.edited ||
             this._taskId !== taskId ||
             !matchesSubmittedDraft(
                 {
@@ -582,13 +594,14 @@ class AgentInput extends SpeechAgentInput {
         this._clearPersistedDraft();
     }
 
-    async _resumeHomeSubmission(request, restoredFiles) {
+    async _resumeSubmission(request, restoredFiles) {
         const confirmation = request.confirmation;
         this._submitting = true;
         this.updateSendButtonState();
         try {
             if (await confirmation) {
-                await restoredFiles;
+                if (restoredFiles) await restoredFiles;
+                this._unconfirmedSubmission = undefined;
                 this._clearConfirmedDraft(request);
             }
         } catch {
@@ -621,9 +634,12 @@ class AgentInput extends SpeechAgentInput {
                 this.addImage(img.dataUrl, img.name);
             }
         }
-        if (Array.isArray(draft.filePaths) && draft.filePaths.length > 0) {
-            // 文件路径是瞬态引用：恢复时按当前文件系统重新校验，失效路径会被过滤
-            void this.attachFilePaths(draft.filePaths);
+        // 文件路径是瞬态引用：恢复时按当前文件系统重新校验，失效路径会被过滤
+        const request = this.hasAttribute('resume-draft') ? pendingDrafts.get(this._taskId) : undefined;
+        const files = draft.filePaths.length ? this.attachFilePaths(draft.filePaths, !!request) : undefined;
+        if (request?.confirmation && !request.edited && matchesSubmittedDraft(draft, request)) {
+            this._unconfirmedSubmission = request;
+            void this._resumeSubmission(request, files);
         }
     }
 
@@ -643,7 +659,7 @@ class AgentInput extends SpeechAgentInput {
             matchesSubmittedDraft(_homeDraft, _homeSubmission) &&
             !this._submitting
         ) {
-            void this._resumeHomeSubmission(_homeSubmission, this._restoringHomeFiles);
+            void this._resumeSubmission(_homeSubmission, this._restoringHomeFiles);
         }
         // 插件禁用文件系统特性时隐藏"搜索文件"按钮；状态就绪/变化后重渲染
         initFeatureState();
@@ -1116,6 +1132,7 @@ class AgentInput extends SpeechAgentInput {
         const textarea = this.querySelector('#agent-input-textarea');
         if (textarea) {
             textarea.value = text || '';
+            if (this._unconfirmedSubmission && this.hasAttribute('resume-draft')) this._scheduleDraftSave();
             this.autoResizeTextarea(textarea);
             this.updateSendButtonState();
         }
@@ -1139,15 +1156,16 @@ class AgentInput extends SpeechAgentInput {
      * 计算 textarea 当前允许的最大高度（px）。
      * 从整个输入组件的比例额度中扣除工具栏、附件区和内边距等非 textarea 高度。
      * @param {HTMLTextAreaElement} textarea
+     * @param {number} returnedHeight 已划入编辑区的排队提示高度
      * @returns {number}
      */
-    computeInputMaxHeight(textarea) {
+    computeInputMaxHeight(textarea, returnedHeight = 0) {
         const heightBudget = this.getInputHeightBudget();
         if (heightBudget <= 0) {
             return INPUT_ABSOLUTE_MAX_HEIGHT;
         }
         const renderedTextareaHeight = textarea.offsetHeight || INPUT_MIN_HEIGHT;
-        const nonTextareaHeight = Math.max(0, this.offsetHeight - renderedTextareaHeight);
+        const nonTextareaHeight = Math.max(0, this.offsetHeight - renderedTextareaHeight) + returnedHeight;
         const byRatio = Math.floor(heightBudget * INPUT_AREA_HEIGHT_RATIO - nonTextareaHeight);
         const capped = Math.min(byRatio, INPUT_ABSOLUTE_MAX_HEIGHT);
         return Math.max(INPUT_MIN_HEIGHT, capped);
@@ -1159,7 +1177,9 @@ class AgentInput extends SpeechAgentInput {
      */
     autoResizeTextarea(textarea) {
         if (!textarea) return;
-        const maxHeight = this.computeInputMaxHeight(textarea);
+        const hint = this.hasAttribute('compact') ? this.querySelector('#agent-input-queue-hint') : null;
+        const returnedHeight = hint ? -parseFloat(hint.style.marginBottom) || 0 : 0;
+        const maxHeight = this.computeInputMaxHeight(textarea, returnedHeight);
         const container = this.querySelector('#agent-input-container');
         // 读取 scrollHeight 会触发强制同步布局，此时 textarea 因 height='auto' 瞬时塌缩，
         // flex 布局会让上方消息历史区瞬时变高、最大滚动位置回退，浏览器随即把已钉在
@@ -1171,7 +1191,14 @@ class AgentInput extends SpeechAgentInput {
         }
         // 先归零再按内容高度赋值，避免删除内容时高度残留
         textarea.style.height = 'auto';
-        textarea.style.height = Math.min(textarea.scrollHeight, maxHeight) + 'px';
+        const height = Math.min(textarea.scrollHeight, maxHeight);
+        // 同时收回隐藏提示的占位并扩展编辑区，提示换行时按实际高度计算。
+        const hintHeight = hint?.style.visibility === 'hidden' ? hint.offsetHeight : 0;
+        if (hintHeight !== returnedHeight) {
+            hint.style.marginBottom = hintHeight ? `-${hintHeight}px` : '';
+            textarea.style.maxHeight = hintHeight ? `${INPUT_ABSOLUTE_MAX_HEIGHT + hintHeight}px` : '';
+        }
+        textarea.style.height = height + hintHeight + 'px';
         if (container) {
             container.style.minHeight = frozenMinHeight;
         }
@@ -1254,12 +1281,15 @@ class AgentInput extends SpeechAgentInput {
         return this.attachFilePaths([filePath]);
     }
 
-    async attachFilePaths(filePaths) {
+    async attachFilePaths(filePaths, restoring = false) {
         const uniquePaths = [...new Set((filePaths || []).filter(Boolean))];
         if (uniquePaths.length === 0) {
             return true;
         }
+        const taskId = this.taskId;
+        const connected = this.isConnected;
         const unsupported = await this.getUnsupportedFilePaths(uniquePaths);
+        if (taskId !== this.taskId || (connected && !this.isConnected)) return false;
         const supportedPaths = uniquePaths.filter((p) => !unsupported.includes(p));
         let changed = false;
         for (const filePath of supportedPaths) {
@@ -1271,7 +1301,7 @@ class AgentInput extends SpeechAgentInput {
         const cursorPos = this.querySelector('#agent-input-textarea')?.selectionStart;
         if (changed) {
             this.render();
-            this._scheduleDraftSave();
+            if (!restoring) this._scheduleDraftSave();
         }
         if (unsupported.length > 0) {
             this.pasteFilePathsToTextarea(unsupported, cursorPos);
@@ -1452,6 +1482,11 @@ class AgentInput extends SpeechAgentInput {
      * 执行 slash command
      */
     async _executeSlashCommand(name, args = '') {
+        const disabled = this.getAttribute('disable-fork');
+        if (name === 'fork' && disabled) {
+            void window.notificationAPI?.sendNotification?.('warning', '/fork', this.t(disabled));
+            return;
+        }
         if (this.slashCommandExecuting) return;
         this.slashCommandExecuting = true;
         const ctx = this._slashCommandContext || {};
@@ -1584,10 +1619,15 @@ class AgentInput extends SpeechAgentInput {
 
         // 显示或隐藏队列提示（文案静态，但仍需在语言切换后刷新）
         if (queueHint) {
-            queueHint.style.display = this.isRunning ? 'flex' : 'none';
+            const reserveSpace = !this.isRunning && this.matches('task-view agent-input[compact]');
+            const visibilityChanged = reserveSpace !== (queueHint.style.visibility === 'hidden');
+            queueHint.style.display = this.isRunning || reserveSpace ? 'flex' : 'none';
+            queueHint.style.visibility = reserveSpace ? 'hidden' : '';
             const text = queueHint.querySelector('.agent-input-queue-hint-text');
             const label = this.t('renderer.agentInput.queueHint');
-            if (text && text.textContent !== label) text.textContent = label;
+            const labelChanged = text && text.textContent !== label;
+            if (labelChanged) text.textContent = label;
+            if (visibilityChanged || (reserveSpace && labelChanged)) this.autoResizeTextarea(textarea);
         }
 
         // 发送组与停止按钮互斥显示：任务运行中且输入为空时只显示停止按钮
@@ -1666,6 +1706,8 @@ class AgentInput extends SpeechAgentInput {
     }
 
     _placeholderTemplate() {
+        const prefix = this.getAttribute('placeholder-key');
+        if (prefix) return this.t(prefix + (!this.isRunning && this.ctrlEnterSend ? '.ctrlEnter' : '.enter'));
         if (this.searchMode) {
             return this.t('renderer.agentInput.placeholder.search');
         }
@@ -1726,7 +1768,7 @@ class AgentInput extends SpeechAgentInput {
             !this.speechRecording &&
             !this._taskLoadingLocked &&
             !this._submitting;
-        submitBtn.disabled = this.speechRecording || this._submitting === true;
+        submitBtn.disabled = this.hasAttribute('compact') ? !active : this.speechRecording || this._submitting === true;
         if (active) {
             submitBtn.classList.add('agent-send-active');
             submitBtn.classList.remove('agent-send-inactive');
@@ -2564,6 +2606,7 @@ class AgentInput extends SpeechAgentInput {
 
             // 再放 slash commands（带 command 图标）
             for (const cmd of matchedCommands) {
+                if (cmd.name === 'fork' && this.hasAttribute('disable-fork')) continue;
                 items.push({
                     value: cmd.name,
                     label: cmd.name,
@@ -3258,33 +3301,43 @@ class AgentInput extends SpeechAgentInput {
             const images = [];
             const directories = [];
             const attachableFiles = [];
+            const taskId = this.taskId;
+            const current = () => this.isConnected && this.taskId === taskId;
+            const failed = (file) => {
+                if (!current()) return;
+                void window.notificationAPI?.sendNotification?.(
+                    'error',
+                    this.t('renderer.agentInput.fileDrop.hint'),
+                    this.t('renderer.fileExplorer.preview.readFailed'),
+                    escapeHtml(file.name)
+                );
+            };
 
             for (const file of files) {
-                const filePath = window.fsAPI.getFilePath(file);
-                /* electron前端无法获取文件完整路径，需要通过fsAPI.getFilePath获取 */
-                const ext = getFileExtension(filePath);
-
+                const ext = getFileExtension(file.name);
                 if (file.type.startsWith('image/') || getChatImageMimeType(ext)) {
                     images.push(file);
                     continue;
                 }
-
-                // 检查路径类型
-                const pathType = await window.fsAPI.getPathType(filePath);
-
-                if (pathType === 'directory') {
-                    directories.push(filePath);
-                } else if (pathType === 'file') {
-                    attachableFiles.push(filePath);
+                try {
+                    const filePath = await window.fsAPI.getFilePath(file);
+                    const pathType = filePath && (await window.fsAPI.getPathType(filePath));
+                    if (pathType === 'directory') directories.push(filePath);
+                    else if (pathType === 'file') attachableFiles.push(filePath);
+                    else failed(file);
+                } catch {
+                    failed(file);
                 }
-                // 如果pathType为null（路径不存在），则不执行任何操作
+                if (!current()) return;
             }
 
             for (const image of images) {
                 const reader = new FileReader();
                 reader.onload = () => {
+                    if (!current()) return;
                     this.addImage(reader.result, image.name || this.t('renderer.agentInput.image.dropped'));
                 };
+                reader.onerror = () => failed(image);
                 reader.readAsDataURL(image);
             }
 

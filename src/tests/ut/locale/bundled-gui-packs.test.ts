@@ -77,6 +77,11 @@ function collectSourceKeys(root: string, directory: string, literals: Set<string
             !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(entry.name)
         ) {
             const source = readFileSync(file, 'utf8');
+            // AgentInput 按运行状态和发送快捷键拼接占位符，只展开这两个实际使用的后缀。
+            for (const [, prefix] of source.matchAll(/['"]placeholder-key['"]:\s*['"]([\w.-]+)['"]/g)) {
+                literals.add(`${prefix}.enter`);
+                literals.add(`${prefix}.ctrlEnter`);
+            }
             for (const [, , key] of source.matchAll(/(['"`])([A-Za-z][\w/-]*(?:\.[\w/-]+)+)\1/g)) {
                 literals.add(key);
             }

@@ -17,7 +17,7 @@ import Alpine from 'alpinejs';
 import { installApplicationFrameProxies } from './application-frame-proxy.js';
 import { startTaskDraftReconciliation } from '../utils/task-draft-storage.js';
 import { initApplicationThemeHost, initApplicationThemeFromAPI } from '../theme/theme-iframe-bridge.js';
-import { createRendererTranslator, onLocalePacksChanged, resolveRendererLocale } from '../locale.js';
+import { createRendererTranslator, notifyRendererSettingChanged, onLocalePacksChanged, resolveRendererLocale } from '../locale.js';
 import { ApplicationTaskSession } from './application-task-session.js';
 
 /** 将 iframe 内键盘/鼠标事件转发给父窗口，使父窗口的输入监听在子应用中仍能生效 */
@@ -395,6 +395,8 @@ async function bootstrapApplication(hasPreloadedSettings: boolean): Promise<void
     if (!hasPreloadedSettings) {
         const hostRoot = window.frameElement?.ownerDocument.documentElement;
         const hostLocale = hostRoot?.lang;
+        // TaskView 等组件在 iframe 借到 settingAPI 前已创建翻译器，首屏也要使用宿主语言。
+        if (hostLocale) notifyRendererSettingChanged({ locale: hostLocale });
         applicationHostT = createRendererTranslator(hostLocale || undefined);
         document.documentElement.lang = resolveRendererLocale(hostLocale || undefined);
     }

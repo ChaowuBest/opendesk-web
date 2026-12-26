@@ -1964,8 +1964,8 @@ describe('sidebar task history', () => {
         const restoreExpanded = stubTimeProbe(() => 46.2);
         try {
             sidebar.removeAttribute('data-collapsed');
-            expect(container.style.getPropertyValue('--sb-task-time-column')).toBe('47px');
-            expect(sidebar._timeColumnCache).toEqual({ locale: sidebar._timeLocale, width: 47 });
+            expect(container.style.getPropertyValue('--sb-task-time-column')).toBe('50px');
+            expect(sidebar._timeColumnCache).toEqual({ locale: sidebar._timeLocale, width: 50 });
         } finally {
             restoreExpanded();
         }
@@ -2058,7 +2058,7 @@ describe('sidebar task history', () => {
                 new Date(ts(1)).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
             );
             expect(sidebar.querySelector('#task-list-container').style.getPropertyValue('--sb-task-time-column')).toBe(
-                '43px'
+                '46px'
             );
         } finally {
             delete (window as any).localeAPI;
@@ -2138,21 +2138,21 @@ describe('sidebar task history', () => {
             await fonts.ready;
             const column = () =>
                 sidebar.querySelector('#task-list-container').style.getPropertyValue('--sb-task-time-column');
-            expect(column()).toBe('44px');
+            expect(column()).toBe('47px');
 
             width = 45;
             document.documentElement.setAttribute('data-font-preset', 'lxgwwenkai');
             notifyFontPresetChanged?.([], {} as MutationObserver);
-            expect(column()).toBe('45px');
+            expect(column()).toBe('48px');
 
             width = 47;
             fonts.dispatchEvent(new Event('loadingdone'));
-            expect(column()).toBe('47px');
+            expect(column()).toBe('50px');
 
             width = 49;
             sidebar.remove();
             fonts.dispatchEvent(new Event('loadingdone'));
-            expect(column()).toBe('47px');
+            expect(column()).toBe('50px');
         } finally {
             Reflect.deleteProperty(document, 'fonts');
             restore();
@@ -2167,7 +2167,7 @@ describe('sidebar task history', () => {
         const restore = stubTimeProbe(() => 46.2);
         try {
             sidebar.reloadTaskList();
-            expect(container.style.getPropertyValue('--sb-task-time-column')).toBe('47px');
+            expect(container.style.getPropertyValue('--sb-task-time-column')).toBe('50px');
         } finally {
             restore();
         }
@@ -2183,7 +2183,7 @@ describe('sidebar task history', () => {
         const restore = stubTimeProbe(() => 46.2);
         try {
             sidebar.reloadTaskList();
-            expect(container.style.getPropertyValue('--sb-task-time-column')).toBe('47px');
+            expect(container.style.getPropertyValue('--sb-task-time-column')).toBe('50px');
         } finally {
             restore();
         }
@@ -2198,7 +2198,7 @@ describe('sidebar task history', () => {
             notifyRendererSettingChanged({ locale: 'en-US', resolved_locale: 'en-US' });
             sidebar.reloadTaskList();
             // 关键断言：不能被清成空串，否则展开后会退回兜底宽度
-            expect(container.style.getPropertyValue('--sb-task-time-column')).toBe('47px');
+            expect(container.style.getPropertyValue('--sb-task-time-column')).toBe('50px');
         } finally {
             restoreCollapsed();
         }
@@ -2218,13 +2218,13 @@ describe('sidebar task history', () => {
             sidebar.reloadTaskList();
             const afterFirst = rectCalls;
             expect(afterFirst).toBeGreaterThan(0);
-            expect(container.style.getPropertyValue('--sb-task-time-column')).toBe('47px');
+            expect(container.style.getPropertyValue('--sb-task-time-column')).toBe('50px');
 
             // 同一 locale 连续刷新：走缓存，不再测量，但变量仍然写到容器上
             sidebar.reloadTaskList();
             sidebar.reloadTaskList();
             expect(rectCalls).toBe(afterFirst);
-            expect(container.style.getPropertyValue('--sb-task-time-column')).toBe('47px');
+            expect(container.style.getPropertyValue('--sb-task-time-column')).toBe('50px');
 
             // 切换到另一种内置语言，验证缓存失效并重算。
             const beforeSwitch = rectCalls;
