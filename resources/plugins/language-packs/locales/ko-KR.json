@@ -6745,6 +6745,7 @@
     "modelcapsule.error.modelNotInstalled": "모델이 설치되지 않았습니다: ${id}",
     "modelcapsule.error.defaultModelUnsupported": "이 모델 유형은 기본 모델로 설정할 수 없습니다: ${id}",
     "modelcapsule.error.serviceDisabled": "로컬 모델 서비스가 꺼져 있습니다. 먼저 마스터 스위치를 켜세요",
+    "modelcapsule.error.experimentalDisabled": "로컬 모델 관리는 실험적 기능입니다. 먼저 시스템 설정의 '실험적 기능'에서 활성화하세요",
     "modelcapsule.error.invalidServiceSwitch": "로컬 모델 서비스의 마스터 스위치 상태가 잘못되었습니다",
     "modelcapsule.renderer.modelcapsule.title": "로컬 모델",
     "modelcapsule.renderer.modelcapsule.summary": "${installed} / ${total}개 모델 설치됨",

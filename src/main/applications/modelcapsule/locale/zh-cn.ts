@@ -30,6 +30,7 @@ export const zhCn: Record<string, string> = {
     'error.modelNotInstalled': '模型尚未安装：${id}',
     'error.defaultModelUnsupported': '该模型类型不支持设为默认模型：${id}',
     'error.serviceDisabled': '本地模型服务已关闭，请先打开顶部总开关',
+    'error.experimentalDisabled': '本地模型管理是实验性功能，请先在系统设置的实验性功能中开启',
     'error.invalidServiceSwitch': '本地模型服务总开关状态无效',
 
     // 渲染侧

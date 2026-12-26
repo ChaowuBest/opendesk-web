@@ -30,6 +30,8 @@ export const enUs: Record<string, string> = {
     'error.modelNotInstalled': 'Model is not installed: ${id}',
     'error.defaultModelUnsupported': 'This model type cannot be set as the default model: ${id}',
     'error.serviceDisabled': 'The local model service is turned off; turn on the master switch first',
+    'error.experimentalDisabled':
+        'Local model management is an experimental feature; enable it under Experimental features in system settings first',
     'error.invalidServiceSwitch': 'Invalid master switch state for the local model service',
 
     // Renderer

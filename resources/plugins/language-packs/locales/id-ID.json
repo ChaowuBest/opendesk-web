@@ -6745,6 +6745,7 @@
     "modelcapsule.error.modelNotInstalled": "Model belum terpasang: ${id}",
     "modelcapsule.error.defaultModelUnsupported": "Jenis model ini tidak dapat dijadikan model default: ${id}",
     "modelcapsule.error.serviceDisabled": "Layanan model lokal dimatikan; aktifkan saklar utama terlebih dahulu",
+    "modelcapsule.error.experimentalDisabled": "Pengelolaan model lokal adalah fitur eksperimental; aktifkan terlebih dahulu di bagian Fitur eksperimental pada pengaturan sistem",
     "modelcapsule.error.invalidServiceSwitch": "Status saklar utama layanan model lokal tidak valid",
     "modelcapsule.renderer.modelcapsule.title": "Model lokal",
     "modelcapsule.renderer.modelcapsule.summary": "${installed} / ${total} model terpasang",

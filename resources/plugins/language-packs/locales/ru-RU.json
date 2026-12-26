@@ -6745,6 +6745,7 @@
     "modelcapsule.error.modelNotInstalled": "Модель не установлена: ${id}",
     "modelcapsule.error.defaultModelUnsupported": "Этот тип модели нельзя назначить моделью по умолчанию: ${id}",
     "modelcapsule.error.serviceDisabled": "Локальная служба моделей выключена; сначала включите главный переключатель",
+    "modelcapsule.error.experimentalDisabled": "Управление локальными моделями — экспериментальная функция; сначала включите её в разделе «Экспериментальные функции» в системных настройках",
     "modelcapsule.error.invalidServiceSwitch": "Недопустимое состояние главного переключателя локальной службы моделей",
     "modelcapsule.renderer.modelcapsule.title": "Локальные модели",
     "modelcapsule.renderer.modelcapsule.summary": "Установлено моделей: ${installed} / ${total}",

@@ -6745,6 +6745,7 @@
     "modelcapsule.error.modelNotInstalled": "モデルがインストールされていません: ${id}",
     "modelcapsule.error.defaultModelUnsupported": "このモデルタイプはデフォルトモデルに設定できません: ${id}",
     "modelcapsule.error.serviceDisabled": "ローカルモデルサービスはオフです。先にマスタースイッチをオンにしてください",
+    "modelcapsule.error.experimentalDisabled": "ローカルモデル管理は実験的な機能です。先にシステム設定の「実験的な機能」で有効にしてください",
     "modelcapsule.error.invalidServiceSwitch": "ローカルモデルサービスのマスタースイッチの状態が無効です",
     "modelcapsule.renderer.modelcapsule.title": "ローカルモデル",
     "modelcapsule.renderer.modelcapsule.summary": "${installed} / ${total} 個のモデルをインストール済み",

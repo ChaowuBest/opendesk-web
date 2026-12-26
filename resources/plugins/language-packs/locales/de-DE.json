@@ -6745,6 +6745,7 @@
     "modelcapsule.error.modelNotInstalled": "Modell ist nicht installiert: ${id}",
     "modelcapsule.error.defaultModelUnsupported": "Dieser Modelltyp kann nicht als Standardmodell festgelegt werden: ${id}",
     "modelcapsule.error.serviceDisabled": "Der lokale Modelldienst ist ausgeschaltet; schalten Sie zuerst den Hauptschalter ein",
+    "modelcapsule.error.experimentalDisabled": "Die lokale Modellverwaltung ist eine experimentelle Funktion; aktivieren Sie sie zuerst unter „Experimentelle Funktionen“ in den Systemeinstellungen",
     "modelcapsule.error.invalidServiceSwitch": "Ungültiger Hauptschalterzustand für den lokalen Modelldienst",
     "modelcapsule.renderer.modelcapsule.title": "Lokale Modelle",
     "modelcapsule.renderer.modelcapsule.summary": "${installed} / ${total} Modelle installiert",

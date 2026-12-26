@@ -6745,6 +6745,7 @@
     "modelcapsule.error.modelNotInstalled": "Le modèle n’est pas installé : ${id}",
     "modelcapsule.error.defaultModelUnsupported": "Ce type de modèle ne peut pas être défini comme modèle par défaut : ${id}",
     "modelcapsule.error.serviceDisabled": "Le service de modèles locaux est désactivé ; activez d’abord l’interrupteur principal",
+    "modelcapsule.error.experimentalDisabled": "La gestion des modèles locaux est une fonctionnalité expérimentale ; activez-la d’abord dans « Fonctionnalités expérimentales » des paramètres système",
     "modelcapsule.error.invalidServiceSwitch": "État non valide de l’interrupteur principal du service de modèles locaux",
     "modelcapsule.renderer.modelcapsule.title": "Modèles locaux",
     "modelcapsule.renderer.modelcapsule.summary": "${installed} / ${total} modèles installés",

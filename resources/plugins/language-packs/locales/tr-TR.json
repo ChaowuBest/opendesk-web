@@ -6745,6 +6745,7 @@
     "modelcapsule.error.modelNotInstalled": "Model yüklü değil: ${id}",
     "modelcapsule.error.defaultModelUnsupported": "Bu model türü varsayılan model olarak ayarlanamaz: ${id}",
     "modelcapsule.error.serviceDisabled": "Yerel model hizmeti kapalı; önce ana anahtarı açın",
+    "modelcapsule.error.experimentalDisabled": "Yerel model yönetimi deneysel bir özelliktir; önce sistem ayarlarındaki Deneysel özellikler bölümünden etkinleştirin",
     "modelcapsule.error.invalidServiceSwitch": "Yerel model hizmetinin ana anahtar durumu geçersiz",
     "modelcapsule.renderer.modelcapsule.title": "Yerel Modeller",
     "modelcapsule.renderer.modelcapsule.summary": "${installed} / ${total} model yüklü",

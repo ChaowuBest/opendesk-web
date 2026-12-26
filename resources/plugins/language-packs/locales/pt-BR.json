@@ -6691,6 +6691,7 @@
     "modelcapsule.error.modelNotInstalled": "O modelo não está instalado: ${id}",
     "modelcapsule.error.defaultModelUnsupported": "Este tipo de modelo não pode ser definido como modelo padrão: ${id}",
     "modelcapsule.error.serviceDisabled": "O serviço de modelos locais está desativado; ative primeiro a chave mestra",
+    "modelcapsule.error.experimentalDisabled": "O gerenciamento de modelos locais é um recurso experimental; ative-o primeiro em Recursos experimentais nas configurações do sistema",
     "modelcapsule.error.invalidServiceSwitch": "Estado inválido da chave mestra do serviço de modelos locais",
     "modelcapsule.renderer.modelcapsule.title": "Modelos locais",
     "modelcapsule.renderer.modelcapsule.summary": "${installed} / ${total} modelos instalados",

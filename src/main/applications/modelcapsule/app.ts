@@ -12,7 +12,10 @@
 /**
  * 本地模型管理应用（modelcapsule）。
  *
- * 仅 OpenHarmony 平台可用（isAvailable）。启动时确保 ~/.modelcapsule/capsule 存在
+ * 实验性应用（isExperimental）：默认关闭，需在系统设置 → 开发与调试 → 实验性功能中
+ * 手动开启。开启前不注册模型供应商、不下载/启动 capsule serve；运行时切换开关立即生效。
+ *
+ * 仅 OpenHarmony 平台可用（isAvailable）。开启后启动时确保 ~/.modelcapsule/capsule 存在
  * （缺失则下载）并拉起 `capsule serve`，渲染层通过主进程代理访问 capsule 的
  * `/manage` 与 `/v1/models` 接口。已安装的对话/嵌入模型会同步注册为 OpenDesk
  * 的模型供应商（modelcapsule），从而出现在模型设置中，并支持一键设为默认模型。
@@ -28,7 +31,7 @@ import { Setting } from '../../utils/setting.js';
 import { toErrorMessage } from '../../../common/utils/error.js';
 import { runSettingSideEffects } from '../../utils/setting-side-effects.js';
 import { LLM } from '../../aikernel/llm.js';
-import { notifyWorkerSettingUpdate } from '../registry.js';
+import { ApplicationRegistry, notifyWorkerSettingUpdate } from '../registry.js';
 import { notifyFileMgrEmbeddingConfigChanged } from '../filemgr/embedding-config.js';
 import {
     CapsuleServer,
@@ -43,6 +46,7 @@ import {
     capsuleDefaultModelField,
     capsuleModelKind,
     clearModelCapsuleProviderSettings,
+    isModelCapsuleExperimentalEnabled,
     MODELCAPSULE_PROVIDER_ID,
     modelCapsuleSettingAlias,
     registerModelCapsuleProvider,
@@ -145,6 +149,24 @@ function modelSettingsSignature(data: ReturnType<Setting['getData']>): string {
     });
 }
 
+// 实验性应用开关的运行时变化只订阅一次：Setting.afterSetDataCallbacks 没有移除接口，
+// 而应用实例可能被重复构造（初始化重入、测试），逐实例订阅会随实例数累积。
+let experimentalSwitchSubscribed = false;
+
+/** 实验性应用开关变化后通知当前注册中的实例立即生效 */
+function subscribeExperimentalSwitchChange(): void {
+    if (experimentalSwitchSubscribed) return;
+    experimentalSwitchSubscribed = true;
+    Setting.afterSetDataCallbacks.push(() => {
+        const application = ApplicationRegistry.getApplication(ModelCapsuleApplication.bundleName);
+        if (application instanceof ModelCapsuleApplication) {
+            void application.applyExperimentalSwitchChange().catch((error) => {
+                logger.warn(`[modelcapsule] apply experimental switch change failed: ${toErrorMessage(error)}`);
+            });
+        }
+    });
+}
+
 export class ModelCapsuleApplication extends BaseApplication {
     static bundleName: string = 'modelcapsule';
 
@@ -153,6 +175,8 @@ export class ModelCapsuleApplication extends BaseApplication {
     private readonly upgrading = new Set<string>();
     private readonly uninstalling = new Set<string>();
     private serviceEnabled = true;
+    /** 上次对齐时实验性应用开关的状态；worker/不可用平台实例不参与启停，保持 false */
+    private experimentalEnabled = false;
     /** 设置生效副作用的串行队列：避免连续操作时多条副作用链交错执行 */
     private sideEffectChain: Promise<void> = Promise.resolve();
 
@@ -165,18 +189,22 @@ export class ModelCapsuleApplication extends BaseApplication {
         });
         this.serviceEnabled = this.readServiceEnabled();
         // 内置应用构造函数在 isAvailable 校验前执行、且 worker 线程也会实例化应用类：
-        // 仅主进程且 OpenHarmony 平台才注册模型供应商，避免不可用平台/worker 产生设置副作用
+        // 仅主进程且 OpenHarmony 平台才读写实验性开关与注册模型供应商，
+        // 避免不可用平台/worker 产生设置副作用
         if (isMainThread && this.isAvailable()) {
-            if (this.serviceEnabled) {
+            this.experimentalEnabled = isModelCapsuleExperimentalEnabled();
+            if (this.serviceEnabled && this.experimentalEnabled) {
                 try {
                     registerModelCapsuleProvider();
                 } catch (error) {
                     logger.warn(`[modelcapsule] register model provider failed: ${toErrorMessage(error)}`);
                 }
             } else {
-                // 旧版本关闭总开关时未清理设置，这里补一次，避免模型选择器残留不可用的本地模型
+                // 实验性开关未开启（默认）或总开关关闭时清理历史设置，
+                // 避免模型选择器残留已经不可用的本地模型
                 this.clearProviderSettingsIfNeeded();
             }
+            subscribeExperimentalSwitchChange();
         }
     }
 
@@ -231,6 +259,9 @@ export class ModelCapsuleApplication extends BaseApplication {
     }
 
     private assertServiceEnabled(): void {
+        if (!isModelCapsuleExperimentalEnabled()) {
+            throw new Error(t('error.experimentalDisabled'));
+        }
         if (!this.serviceEnabled) {
             throw new Error(t('error.serviceDisabled'));
         }
@@ -245,6 +276,16 @@ export class ModelCapsuleApplication extends BaseApplication {
         return (process.platform as string) === 'openharmony';
     }
 
+    /** 实验性应用：默认关闭，需在系统设置 → 开发与调试 → 实验性功能中手动开启 */
+    override isExperimental(): boolean {
+        return true;
+    }
+
+    /** 本地模型服务是否应处于可用状态：实验性应用开关与总开关都开启 */
+    private isServiceActive(): boolean {
+        return this.serviceEnabled && isModelCapsuleExperimentalEnabled();
+    }
+
     async getSupportedEvents(): Promise<EventDecl[]> {
         return [
             { eventName: 'serviceStateChanged', eventDescription: '本地模型服务状态变化' },
@@ -255,7 +296,12 @@ export class ModelCapsuleApplication extends BaseApplication {
 
     /** 启动时异步预热 capsule serve，并在服务就绪后同步已安装模型到模型设置 */
     override async ensureLoaded(): Promise<void> {
-        if (!this.serviceEnabled) return;
+        if (!this.isServiceActive()) return;
+        this.preheatCapsuleServe();
+    }
+
+    /** 下载缺失的 capsule 运行组件、拉起 serve 并把已安装模型同步到模型设置 */
+    private preheatCapsuleServe(): void {
         void this.capsule
             .ensureReady()
             .then(() => this.syncProviderModelsFromServer())
@@ -285,6 +331,7 @@ export class ModelCapsuleApplication extends BaseApplication {
     /**
      * 切换本地模型服务系统总开关：持久化状态并立即生效。
      * 关闭时优雅停止 capsule serve 并禁止后续自动拉起；打开时重新拉起服务并同步模型供应商。
+     * 实验性应用开关关闭时只持久化状态、不启动服务（重新开启实验性功能时再拉起）。
      */
     async setServiceEnabled(enabled: unknown): Promise<ModelCapsuleServiceSwitchResult> {
         if (typeof enabled !== 'boolean') {
@@ -293,18 +340,11 @@ export class ModelCapsuleApplication extends BaseApplication {
         this.writeServiceEnabled(enabled);
         this.serviceEnabled = enabled;
         if (!enabled) {
-            await this.capsule.stop();
-            const oldSettings = Setting.getInstance().getData();
-            this.clearProviderSettingsIfNeeded();
-            try {
-                unregisterModelCapsuleProvider();
-            } catch (error) {
-                logger.warn(`[modelcapsule] unregister model provider failed: ${toErrorMessage(error)}`);
-            }
-            if (modelSettingsSignature(oldSettings) !== modelSettingsSignature(Setting.getInstance().getData())) {
-                void this.enqueueModelSettingsSideEffects(oldSettings);
-            }
+            await this.teardownLocalModels();
             return { enabled: false, state: this.capsule.getState() };
+        }
+        if (!isModelCapsuleExperimentalEnabled()) {
+            return { enabled: true, state: this.capsule.getState() };
         }
         try {
             await this.capsule.ensureReady();
@@ -313,6 +353,50 @@ export class ModelCapsuleApplication extends BaseApplication {
             logger.warn(`[modelcapsule] start service after enabling switch failed: ${toErrorMessage(error)}`);
         }
         return { enabled: true, state: this.capsule.getState() };
+    }
+
+    /**
+     * 实验性应用开关切换时立即生效：关闭时停服、注销供应商并清掉设置里的本地模型；
+     * 开启时按启动流程重新注册供应商并预热服务。总开关状态不受影响（持久化保留）。
+     */
+    async applyExperimentalSwitchChange(): Promise<void> {
+        const enabled = isModelCapsuleExperimentalEnabled();
+        if (enabled === this.experimentalEnabled) return;
+        this.experimentalEnabled = enabled;
+        if (!enabled) {
+            await this.teardownLocalModels();
+            return;
+        }
+        if (!this.serviceEnabled) return;
+        try {
+            registerModelCapsuleProvider();
+        } catch (error) {
+            logger.warn(`[modelcapsule] register model provider failed: ${toErrorMessage(error)}`);
+        }
+        this.preheatCapsuleServe();
+    }
+
+    /** 停止 capsule serve、注销模型供应商并清掉设置中的本地模型（总开关与实验性开关关闭共用） */
+    private async teardownLocalModels(): Promise<void> {
+        try {
+            await this.capsule.stop();
+        } catch (error) {
+            // 停服失败不阻断清理：注销供应商与清设置是纯内存操作，
+            // 跳过它们会让模型选择器残留已不可用的本地模型
+            logger.warn(`[modelcapsule] stop capsule serve failed: ${toErrorMessage(error)}`);
+        }
+        // capsule.stop() 等待期间开关可能又被打开：迟到的清理不得把刚恢复的注册拆掉
+        if (this.isServiceActive()) return;
+        const oldSettings = Setting.getInstance().getData();
+        this.clearProviderSettingsIfNeeded();
+        try {
+            unregisterModelCapsuleProvider();
+        } catch (error) {
+            logger.warn(`[modelcapsule] unregister model provider failed: ${toErrorMessage(error)}`);
+        }
+        if (modelSettingsSignature(oldSettings) !== modelSettingsSignature(Setting.getInstance().getData())) {
+            void this.enqueueModelSettingsSideEffects(oldSettings);
+        }
     }
 
     /** 本地 OpenAI 兼容服务地址与固定 API Key，供应用界面展示给用户 */
@@ -327,8 +411,10 @@ export class ModelCapsuleApplication extends BaseApplication {
      * 本地模型服务运行统计（状态卡片数据源）：
      * 来自 capsule `/manage/capsule/stats` 的实时模型状态与累计用量。
      * 服务未就绪/请求失败时返回零值兜底，不阻塞界面。
+     * 实验性功能或总开关关闭时同样按未启用兜底，不访问 capsule 统计接口。
      */
     async getServiceStats(): Promise<ModelCapsuleServiceStats> {
+        const serviceActive = this.isServiceActive();
         const state = this.capsule.getState();
         const toNumber = (value: unknown): number => {
             const n = typeof value === 'number' ? value : Number(value);
@@ -363,14 +449,14 @@ export class ModelCapsuleApplication extends BaseApplication {
             };
         };
         const base: ModelCapsuleServiceStats = {
-            serviceEnabled: this.serviceEnabled,
-            status: this.serviceEnabled ? state.status : 'idle',
+            serviceEnabled: serviceActive,
+            status: serviceActive ? state.status : 'idle',
             uptimeSeconds: 0,
             runningModels: 0,
             models: [],
             ...toUsage(undefined)
         };
-        if (!this.serviceEnabled || state.status !== 'ready') return base;
+        if (!serviceActive || state.status !== 'ready') return base;
         try {
             const stats = await this.capsule.getServiceStats();
             const rawModels = Array.isArray(stats?.models) ? (stats.models as CapsuleModelStats[]) : [];
@@ -578,7 +664,9 @@ export class ModelCapsuleApplication extends BaseApplication {
 
     /** 同步模型供应商设置；设置内容确有变化时触发设置的生效副作用 */
     private async syncProviderModels(installed: Awaited<ReturnType<CapsuleServer['listInstalled']>>): Promise<void> {
-        if (!this.isAvailable()) return;
+        // 入口再校验一次：上个 await 期间实验性/总开关可能刚被关闭，
+        // 此时迟到的同步不得重建供应商（关闭流程已注销并清理）
+        if (!this.isAvailable() || !this.isServiceActive()) return;
         const oldSettings = Setting.getInstance().getData();
         const before = modelSettingsSignature(oldSettings);
         try {
