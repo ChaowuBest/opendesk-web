@@ -54,6 +54,7 @@ import type { AcpAgentProfile } from '../common.js';
 import { t } from '../../../../locale/index.js';
 import { getPlatform } from '../../../../platforms/base.js';
 import { logger } from '../../../utils/logger.js';
+import { sanitizeOutboundHeaders } from '../../../utils/http-headers.js';
 import type { AcpMcpPeer } from './client-hosted-mcp.js';
 import { createV2ConnectionHandle } from './connection-v2.js';
 
@@ -247,7 +248,9 @@ function createHttpHandle(
         throw new Error('Expected an ACP Streamable HTTP profile');
     }
     const environ = { ...process.env, ...Object.fromEntries(getPlatform().getInjectedEnviron()) };
-    const headers = resolveAcpTemplateRecord(profile.transport.headers, environ);
+    // The ACP SDK builds a `Headers` from these before it calls the injected fetch,
+    // so the platform-level sanitation would run too late to prevent the throw.
+    const headers = sanitizeOutboundHeaders(resolveAcpTemplateRecord(profile.transport.headers, environ));
     const stream = createHttpStream(profile.transport.url, {
         headers,
         cookies: profile.transport.cookies,

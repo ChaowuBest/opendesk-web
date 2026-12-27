@@ -80,3 +80,46 @@ test('Streamable HTTP cookies are isolated by Agent profile and origin', async (
         await Promise.all([close(serverA, acpA), close(serverB, acpB)]);
     }
 });
+
+test('Streamable HTTP drops unsendable profile headers instead of failing the connection', async () => {
+    const acpServer = new AcpServer({
+        agent: acp.agent({ name: 'agent' }).onRequest(acp.methods.agent.initialize, () => ({
+            protocolVersion: 1,
+            agentCapabilities: { loadSession: false },
+            agentInfo: { name: 'agent', version: '1.0.0' }
+        }))
+    });
+    const handle = createNodeHttpHandler(acpServer);
+    const authorizations: (string | undefined)[] = [];
+    const server = createServer((request, response) => {
+        authorizations.push(request.headers.authorization);
+        handle(request, response);
+    });
+    const port = await listen(server);
+
+    try {
+        const connection = await createDefaultAcpConnectionFactory()(
+            AcpAgentProfileSchema.parse({
+                id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+                name: 'Agent',
+                transport: {
+                    type: 'streamableHttp',
+                    url: `http://127.0.0.1:${port}/acp`,
+                    headers: { Authorization: 'Bearer key', '⛄': 'snow', 'x-title': '排查预警' }
+                },
+                execution: { location: 'agent', workspace: { strategy: 'fixed', path: '/', platform: 'posix' } }
+            }),
+            {
+                sessionUpdate: async () => undefined,
+                requestPermission: async () => ({ outcome: { outcome: 'cancelled' as const } })
+            },
+            process.cwd()
+        );
+        await connection.connection.initialize({ protocolVersion: 1, clientCapabilities: {} });
+        await connection.close();
+
+        assert.equal(authorizations[0], 'Bearer key');
+    } finally {
+        await close(server, acpServer);
+    }
+});

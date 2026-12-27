@@ -1,7 +1,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fetchModelUrl } from '../../../main/utils/model-network.js';
-import { getPlatform, setPlatform } from '../../../platforms/base.js';
+import { setPlatform } from '../../../platforms/base.js';
 import { CliPlatform } from '../../../platforms/cli.js';
 
 interface ReceivedRequest {
@@ -50,23 +50,19 @@ describe('model request header sanitation over a real socket', () => {
         // transport keeps the check honest: it is undici, not the test, that
         // decides the header is unrepresentable.
         // 只断言「被拒绝」：绑定 undici 的具体文案会在运行时升级后假红。
-        await expect(getPlatform().fetch(server.url, { headers: { '⛄': 'snow' } })).rejects.toThrow();
+        await expect(globalThis.fetch(server.url, { headers: { '⛄': 'snow' } })).rejects.toThrow();
 
-        const response = await fetchModelUrl(
-            { base_url: server.url, no_proxy: true },
-            server.url,
-            {
-                method: 'POST',
-                headers: {
-                    'content-type': 'application/json',
-                    'x-kept': 'yes',
-                    '⛄': 'snow',
-                    '中文名': 'v',
-                    'x-control': 'a\u0000b\rc'
-                },
-                body: '{}'
-            }
-        );
+        const response = await fetchModelUrl({ base_url: server.url, no_proxy: true }, server.url, {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                'x-kept': 'yes',
+                '⛄': 'snow',
+                中文名: 'v',
+                'x-control': 'a\u0000b\rc'
+            },
+            body: '{}'
+        });
 
         expect(response.status).toBe(200);
         expect(server.received).toHaveLength(1);
@@ -80,11 +76,9 @@ describe('model request header sanitation over a real socket', () => {
     });
 
     test('keeps ordinary model headers untouched', async () => {
-        await fetchModelUrl(
-            { base_url: server.url, no_proxy: true },
-            server.url,
-            { headers: { authorization: 'Bearer key', 'x-trace-id': 'trace-1' } }
-        );
+        await fetchModelUrl({ base_url: server.url, no_proxy: true }, server.url, {
+            headers: { authorization: 'Bearer key', 'x-trace-id': 'trace-1' }
+        });
 
         const received = server.received[0].headers;
         expect(received.authorization).toBe('Bearer key');

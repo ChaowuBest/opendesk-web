@@ -18,6 +18,7 @@
  */
 
 import { AbstractPlatform, type PlatformFetchOptions, type PlatformNetworkConfig } from './base.js';
+import { sanitizeRequestInit } from '../main/utils/http-headers.js';
 import { Setting } from '../main/utils/setting.js';
 import { getGuiApplicationClasses, type ApplicationClass } from './applications.js';
 import type { TaskState } from '../main/aikernel/states/tasks.js';
@@ -118,7 +119,7 @@ export class WorkerPlatform extends AbstractPlatform {
 
         // 退化路径：无 parentPort 时（测试环境等）直接使用全局 fetch
         if (!parentPort) {
-            return globalThis.fetch(url, init ?? {});
+            return globalThis.fetch(url, sanitizeRequestInit(init) ?? {});
         }
 
         const requestId = `__fetch_${++this._fetchRequestCounter}_${Date.now()}`;
