@@ -28,6 +28,7 @@ import type { NativeBridge } from './bridges/common.js';
 import { electron } from '../utils/electron.js';
 import { logger } from '../main/utils/logger.js';
 import { safeSendToWebContents, safeSendToWebFrame } from '../main/utils/electron-ipc.js';
+import { sanitizeRequestInit } from '../main/utils/http-headers.js';
 import { isHostInNoProxy } from '../main/utils/proxy.js';
 import { getHarmonyOSSystemProxy } from './bridges/harmonyos/proxy.js';
 import { Setting } from '../main/utils/setting.js';
@@ -271,7 +272,7 @@ export class ElectronPlatform extends WorkerPlatform {
             skipTlsVerification: networkConfig.no_ssl || options?.skipTlsVerification,
             proxyBypassRules
         });
-        return fetchSession.fetch(url, init);
+        return fetchSession.fetch(url, sanitizeRequestInit(init));
     }
 
     getNativeBridge(): NativeBridge | null {

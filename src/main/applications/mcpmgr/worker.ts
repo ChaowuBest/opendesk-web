@@ -12,8 +12,8 @@
 import { StringDecoder } from 'node:string_decoder';
 import { BaseWorker } from '../base';
 import { logger } from '../../utils/logger.js';
+import { sanitizeOutboundHeaders } from '../../utils/http-headers.js';
 import { toErrorMessage } from '../../../common/utils/error.js';
-import iconv from 'iconv-lite';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
@@ -598,6 +598,14 @@ export default class McpMgrWorker extends BaseWorker {
         };
     }
 
+    /**
+     * MCP SDK 会先用这些 header 构造 `Headers`，再调用注入的 fetch，
+     * 平台层的清洗来不及生效，因此必须在交给 SDK 之前完成清洗。
+     */
+    private createServerHeaders(server: McpServerConfig): Record<string, string> {
+        return sanitizeOutboundHeaders(server.headers) ?? {};
+    }
+
     private createTransport(server: McpServerConfig): any {
         switch (server.transport) {
             case 'stdio': {
@@ -618,31 +626,15 @@ export default class McpMgrWorker extends BaseWorker {
             }
             case 'sse': {
                 const proxyFetch = this.createProxyFetch();
-                const serverHeaders = server.headers
-                    ? Object.fromEntries(
-                          Object.entries(server.headers).map(([k, v]) => [
-                              k,
-                              iconv.encode(v, 'latin1').toString('latin1')
-                          ])
-                      )
-                    : {};
                 return new SSEClientTransport(new URL(server.url!), {
-                    requestInit: { headers: serverHeaders },
+                    requestInit: { headers: this.createServerHeaders(server) },
                     fetch: proxyFetch
                 });
             }
             case 'streamableHttp': {
                 const proxyFetch = this.createProxyFetch();
-                const serverHeaders = server.headers
-                    ? Object.fromEntries(
-                          Object.entries(server.headers).map(([k, v]) => [
-                              k,
-                              iconv.encode(v, 'latin1').toString('latin1')
-                          ])
-                      )
-                    : {};
                 return new StreamableHTTPClientTransport(new URL(server.url!), {
-                    requestInit: { headers: serverHeaders },
+                    requestInit: { headers: this.createServerHeaders(server) },
                     fetch: proxyFetch
                 });
             }

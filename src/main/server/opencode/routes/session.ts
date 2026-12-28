@@ -66,6 +66,71 @@ let _ascendingCounter = 0;
 
 const _stableMessageIds = new Map<string, string>();
 
+/**
+ * Key under which a message's stable id is recorded.
+ *
+ * Every key is scoped to one session: two sessions can share a source
+ * `message_id` (a forked session keeps the original ids), and deleting a
+ * message in one of them must not take the id away from the other. Messages
+ * without a source id fall back to the caller-provided key, which is
+ * session-scoped as well (`<sessionID>:message:<index>`, `:compaction:`,
+ * `:chunk:`).
+ */
+function stableMessageKey(sessionID: string, sourceMessageID: unknown, fallbackKey: string): string {
+    return typeof sourceMessageID === 'string' && sourceMessageID.length > 0
+        ? `${sessionID}:src:${sourceMessageID}`
+        : fallbackKey;
+}
+
+function forgetStableMessageId(key: string): void {
+    _stableMessageIds.delete(key);
+}
+
+/**
+ * Drop every stable message id recorded for the given session and return the
+ * dropped ids so the caller can clear the part-level caches keyed by them.
+ */
+function forgetSessionStableMessageIds(sessionID: string): string[] {
+    const prefix = `${sessionID}:`;
+    const dropped: string[] = [];
+    for (const [key, id] of [..._stableMessageIds]) {
+        if (key.startsWith(prefix)) {
+            dropped.push(id);
+            _stableMessageIds.delete(key);
+        }
+    }
+    return dropped;
+}
+
+/**
+ * Move the index keys of the messages behind a deleted one down a slot.
+ *
+ * Index-keyed messages are addressed by position, and deleting a message in the
+ * middle shifts every later message down one. Their ids follow the message, so
+ * the key recorded for `message:5` becomes the key for `message:4`; only the
+ * removed message's own key (`removedIndex`) is dropped.
+ */
+function shiftIndexKeysAfterMessageDeletion(sessionID: string, removedIndex: number): void {
+    const prefix = `${sessionID}:message:`;
+    const moved: Array<[string, string]> = [];
+    for (const [key, id] of [..._stableMessageIds]) {
+        if (!key.startsWith(prefix)) {
+            continue;
+        }
+        const index = Number.parseInt(key.slice(prefix.length), 10);
+        if (Number.isNaN(index) || index < removedIndex) {
+            continue;
+        }
+        _stableMessageIds.delete(key);
+        if (index > removedIndex) {
+            moved.push([`${prefix}${index - 1}`, id]);
+        }
+    }
+    for (const [key, id] of moved) {
+        _stableMessageIds.set(key, id);
+    }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -380,8 +445,8 @@ function ascendingId(prefix: string): string {
     return `${prefix}_${ts}${seq}${rand}`;
 }
 
-function getStableMessageId(sourceMessageID: unknown, fallbackKey: string): string {
-    const key = typeof sourceMessageID === 'string' && sourceMessageID.length > 0 ? sourceMessageID : fallbackKey;
+function getStableMessageId(sessionID: string, sourceMessageID: unknown, fallbackKey: string): string {
+    const key = stableMessageKey(sessionID, sourceMessageID, fallbackKey);
     let id = _stableMessageIds.get(key);
     if (!id) {
         id = ascendingId('msg');
@@ -930,7 +995,7 @@ function messageToApiFormat(
     parentID = '',
     opts: { modelInfo?: OpenCodeModelInfo } = {}
 ) {
-    const msgId = getStableMessageId(msg.message_id, `${sessionID}:message:${index}`);
+    const msgId = getStableMessageId(sessionID, msg.message_id, `${sessionID}:message:${index}`);
     const parts = (msg.content || msg.parts || []).flatMap((p: any, partIndex: number) =>
         messagePartToApiParts(p, sessionID, msgId, partIndex)
     );
@@ -1000,8 +1065,12 @@ function compactBoundaryToApiMessages(
 ): [OpenCodeMessageWithParts, OpenCodeMessageWithParts] {
     const boundaryID = boundary.metadata.boundary_id;
     const created = compactBoundaryTimestamp(boundary);
-    const userMessageID = getStableMessageId(undefined, `${sessionID}:compaction:${boundaryID}:user`);
-    const assistantMessageID = getStableMessageId(undefined, `${sessionID}:compaction:${boundaryID}:assistant`);
+    const userMessageID = getStableMessageId(sessionID, undefined, `${sessionID}:compaction:${boundaryID}:user`);
+    const assistantMessageID = getStableMessageId(
+        sessionID,
+        undefined,
+        `${sessionID}:compaction:${boundaryID}:assistant`
+    );
     const userInfo = makeUserMessageInfo(userMessageID, sessionID, { created, modelInfo });
     const compactionPart = {
         id: getStablePartId(userMessageID, 'compaction'),
@@ -1100,7 +1169,7 @@ function getParentUserMessageIdForIndex(messages: any[], assistantIndex: number,
         const message = messages[i] as any;
         // internal 用户消息不进入协议输出，不能作为对外可见的父消息
         if (message?.role === 'user' && message.internal !== true) {
-            return getStableMessageId(message.message_id, `${sessionID}:message:${i}`);
+            return getStableMessageId(sessionID, message.message_id, `${sessionID}:message:${i}`);
         }
     }
     return '';
@@ -1113,6 +1182,39 @@ function getParentUserMessageIdForIndex(messages: any[], assistantIndex: number,
 const _stablePartIds = new Map<string, string>();
 const _partTextSnapshots = new Map<string, string>();
 const _toolPartTimes = new Map<string, { start: number; end?: number }>();
+
+/**
+ * Drop the part-level caches recorded for the given messages.
+ *
+ * `_stablePartIds` is keyed by `${messageID}:${partKey}` and
+ * `_partTextSnapshots` by `${part.messageID}:${part.id}:${field}` - both with
+ * the message's stable id as the prefix. Nothing else ever removes their
+ * entries, so a deleted message would leave its parts behind for the life of
+ * the process.
+ *
+ * Each map is scanned once for the whole batch (a session deletion can pass
+ * thousands of ids); walking it per message would be quadratic.
+ */
+function forgetStablePartCaches(messageIDs: Iterable<string>): void {
+    const ids = new Set(messageIDs);
+    if (ids.size === 0) {
+        return;
+    }
+    const owns = (key: string): boolean => {
+        const separator = key.indexOf(':');
+        return separator > 0 && ids.has(key.slice(0, separator));
+    };
+    for (const key of [..._stablePartIds.keys()]) {
+        if (owns(key)) {
+            _stablePartIds.delete(key);
+        }
+    }
+    for (const key of [..._partTextSnapshots.keys()]) {
+        if (owns(key)) {
+            _partTextSnapshots.delete(key);
+        }
+    }
+}
 
 /**
  * 获取或创建稳定的 part ID。
@@ -1563,7 +1665,7 @@ export function publishChunkEvents(
     }
 
     if (chunk.type === 'user') {
-        const userMsgId = getStableMessageId(chunk.message_id, `${sessionID}:chunk:user`);
+        const userMsgId = getStableMessageId(sessionID, chunk.message_id, `${sessionID}:chunk:user`);
         EventBus.publish({
             type: 'message.updated',
             directory: workspace,
@@ -1581,7 +1683,7 @@ export function publishChunkEvents(
     }
 
     if (chunk.type === 'user_replace') {
-        const userMsgId = getStableMessageId(chunk.message_id, `${sessionID}:chunk:user`);
+        const userMsgId = getStableMessageId(sessionID, chunk.message_id, `${sessionID}:chunk:user`);
         EventBus.publish({
             type: 'message.updated',
             directory: workspace,
@@ -1601,7 +1703,7 @@ export function publishChunkEvents(
     }
 
     if (chunk.type === 'assistant') {
-        const assistantMsgId = getStableMessageId(chunk.message_id, `${sessionID}:chunk:assistant`);
+        const assistantMsgId = getStableMessageId(sessionID, chunk.message_id, `${sessionID}:chunk:assistant`);
         const lastPart = chunk.last_part as any;
         if (!lastPart) return;
 
@@ -1625,7 +1727,7 @@ export function publishChunkEvents(
     }
 
     if (chunk.type === 'assistant_replace') {
-        const assistantMsgId = getStableMessageId(chunk.message_id, `${sessionID}:chunk:assistant`);
+        const assistantMsgId = getStableMessageId(sessionID, chunk.message_id, `${sessionID}:chunk:assistant`);
         EventBus.publish({
             type: 'message.updated',
             directory: workspace,
@@ -1800,6 +1902,15 @@ export function SessionRoutes(permissionRuntime?: ConfigPermissionRuntime) {
             return c.json({ error: 'Session not found' }, 404);
         }
 
+        // Nothing can read these ids again once the session is gone. removeTask
+        // also drops sub-tasks (forked sessions), so clear every removed
+        // session's entries. Only entries that already exist are consulted:
+        // asking getStableMessageId here would allocate ids for messages that
+        // were never listed and keep them alive.
+        for (const removedTaskId of removedTaskIds) {
+            forgetStablePartCaches(forgetSessionStableMessageIds(toExternalId(removedTaskId)));
+        }
+
         EventBus.publish({
             type: 'session.deleted',
             directory: workspace,
@@ -1956,7 +2067,11 @@ export function SessionRoutes(permissionRuntime?: ConfigPermissionRuntime) {
             const sourceIndex = sourceMessages.findIndex((message: any) => message.message_id === messageID);
             if (sourceIndex !== -1) {
                 const source = sourceMessages[sourceIndex] as any;
-                const stableID = getStableMessageId(source.message_id, `${sessionID}:message:${sourceIndex}`);
+                const stableID = getStableMessageId(
+                    sessionID,
+                    source.message_id,
+                    `${sessionID}:message:${sourceIndex}`
+                );
                 formatted = messages.find((message) => message.info.id === stableID);
             }
         }
@@ -2223,13 +2338,21 @@ export function SessionRoutes(permissionRuntime?: ConfigPermissionRuntime) {
         const messages = task.chat_context.messages;
         const idx = messages.findIndex(
             (message: any, messageIndex: number) =>
-                getStableMessageId(message.message_id, `${sessionID}:message:${messageIndex}`) === messageID
+                getStableMessageId(sessionID, message.message_id, `${sessionID}:message:${messageIndex}`) === messageID
         );
         if (idx === -1) {
             return c.json({ error: 'Message not found' }, 404);
         }
+        const removed = messages[idx] as { message_id?: unknown } | undefined;
 
         messages.splice(idx, 1);
+        // Drop the deleted message's own id (so a later message with the same
+        // source id does not inherit it) and its part-level caches; then move
+        // the surviving index keys down a slot so the messages that shifted
+        // keep the ids they already had.
+        forgetStableMessageId(stableMessageKey(sessionID, removed?.message_id, `${sessionID}:message:${idx}`));
+        shiftIndexKeysAfterMessageDeletion(sessionID, idx);
+        forgetStablePartCaches([messageID]);
         task.persistLater();
         tms.save();
 

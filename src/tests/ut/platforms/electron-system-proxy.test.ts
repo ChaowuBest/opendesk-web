@@ -137,6 +137,20 @@ describe('Electron system proxy', () => {
         expect(netFetch).not.toHaveBeenCalled();
     });
 
+    test('drops unsendable headers before they reach the Chromium session', async () => {
+        const platform = new ElectronPlatform();
+
+        await platform.fetch('https://mcp.example.com/', {
+            method: 'POST',
+            headers: { 'x-kept': 'yes', '⛄': 'snow' }
+        });
+
+        expect(sessionFetch).toHaveBeenCalledWith('https://mcp.example.com/', {
+            method: 'POST',
+            headers: { 'x-kept': 'yes' }
+        });
+    });
+
     test('none mode bypasses both Windows and environment proxies', async () => {
         settingData.network_config.use_proxy = 'none';
         const platform = new ElectronPlatform();
